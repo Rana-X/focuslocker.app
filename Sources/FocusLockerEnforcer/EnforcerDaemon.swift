@@ -1,0 +1,240 @@
+import BlockerCore
+import Foundation
+import OSLog
+
+let enforcerLog = Logger(subsystem: EnforcerConstants.label, category: "daemon")
+
+/// Root daemon: owns the state, re-applies blocks every 30s and whenever a watched file changes,
+/// and answers the app over XPC. All work happens on one serial queue.
+final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
+    let queue = DispatchQueue(label: "com.focuslocker.enforcer.queue")
+
+    private let paths: EnforcementPaths
+    private let service: EnforcerService
+    private let engine: EnforcementEngine
+    private let listener: NSXPCListener
+    private let clientRequirement: String?
+    private var timer: DispatchSourceTimer?
+    private var watchers: [PathWatcher] = []
+    private var reconcilePending = false
+    private var lastEnforcementActive: Bool?
+
+    init(paths: EnforcementPaths = .system) {
+        self.paths = paths
+        self.service = EnforcerService(store: EnforcerStateStore(url: paths.stateURL))
+        self.engine = EnforcementEngine(paths: paths)
+        self.listener = NSXPCListener(machServiceName: EnforcerConstants.machServiceName)
+        if let team = CodeSigningInfo.currentTeamID() {
+            clientRequirement = CodeSigningInfo.requirement(
+                teamID: team,
+                identifiers: [EnforcerConstants.appBundleID, EnforcerConstants.enforcerBundleID]
+            )
+        } else {
+            clientRequirement = nil
+        }
+        super.init()
+    }
+
+    func start() {
+        if clientRequirement == nil {
+            enforcerLog.warning("Daemon is not team-signed; XPC clients are not code-sign checked")
+        }
+        listener.delegate = self
+        listener.resume()
+
+        queue.sync { reconcile(reason: "startup") }
+
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + EnforcerConstants.reapplyInterval, repeating: EnforcerConstants.reapplyInterval, leeway: .seconds(2))
+        timer.setEventHandler { [weak self] in self?.reconcile(reason: "timer") }
+        timer.resume()
+        self.timer = timer
+
+        let watchedPaths = [
+            paths.hostsURL.path,
+            paths.hostsURL.deletingLastPathComponent().path,
+            paths.managedPreferencesURL.path,
+            paths.firefoxPoliciesURL.deletingLastPathComponent().path,
+            EnforcerConstants.launchDaemonPlistPath
+        ]
+        watchers = watchedPaths.map { path in
+            PathWatcher(path: path, queue: queue) { [weak self] in self?.scheduleReconcile() }
+        }
+        queue.sync { watchers.forEach { $0.arm() } }
+        enforcerLog.info("Enforcer started")
+    }
+
+    // MARK: - Reconcile
+
+    private func scheduleReconcile() {
+        guard !reconcilePending else { return }
+        reconcilePending = true
+        queue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            self.reconcilePending = false
+            self.reconcile(reason: "file change")
+        }
+    }
+
+    /// Must run on `queue`.
+    private func reconcile(reason: String) {
+        service.refresh()
+        let active = service.enforcementActive
+        let report = active ? engine.apply(domains: service.state.domains) : engine.teardown()
+        service.lastAppliedAt = Date()
+        service.lastErrors = report.errors
+
+        if report.changedAnything {
+            enforcerLog.notice("Restored blocks (\(reason, privacy: .public)): hosts=\(report.hostsChanged) files=\(report.changedPolicyFiles.count)")
+        }
+        for error in report.errors {
+            enforcerLog.error("\(error, privacy: .public)")
+        }
+        if lastEnforcementActive != active {
+            enforcerLog.notice("Enforcement \(active ? "ON" : "OFF", privacy: .public)")
+            lastEnforcementActive = active
+        }
+
+        if !service.uninstallInProgress {
+            healLaunchDaemonPlist()
+        }
+        watchers.forEach { $0.arm() }
+    }
+
+    /// If someone deletes or edits our LaunchDaemon plist, put it back so we start again at boot.
+    private func healLaunchDaemonPlist() {
+        guard getuid() == 0 else { return }
+        let executable = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
+        guard executable == EnforcerConstants.installedBinaryPath else { return }
+        guard let expected = try? LaunchDaemonPlist.data() else { return }
+
+        let url = URL(fileURLWithPath: EnforcerConstants.launchDaemonPlistPath)
+        if let current = try? Data(contentsOf: url),
+           let currentDict = try? PropertyListSerialization.propertyList(from: current, format: nil) as? NSDictionary,
+           currentDict.isEqual(to: LaunchDaemonPlist.dictionary()) {
+            return
+        }
+        do {
+            try expected.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o644, .ownerAccountID: 0, .groupOwnerAccountID: 0],
+                ofItemAtPath: url.path
+            )
+            enforcerLog.notice("Restored LaunchDaemon plist")
+        } catch {
+            enforcerLog.error("Could not restore LaunchDaemon plist: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    // MARK: - XPC
+
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+        if let clientRequirement {
+            newConnection.setCodeSigningRequirement(clientRequirement)
+        }
+        newConnection.exportedInterface = NSXPCInterface(with: EnforcerXPCProtocol.self)
+        newConnection.exportedObject = EnforcerXPCHandler(daemon: self)
+        newConnection.resume()
+        return true
+    }
+
+    /// Runs a command on the queue, re-applies, and replies with fresh status.
+    func perform(_ action: @escaping @Sendable (EnforcerService) throws -> Void, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        queue.async { [self] in
+            var errorMessage: String?
+            do {
+                try action(service)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            reconcile(reason: "command")
+            let data = try? JSONCoding.encoder.encode(service.status())
+            reply(data, errorMessage)
+        }
+    }
+}
+
+final class EnforcerXPCHandler: NSObject, EnforcerXPCProtocol {
+    private let daemon: EnforcerDaemon
+
+    init(daemon: EnforcerDaemon) {
+        self.daemon = daemon
+    }
+
+    func getStatus(reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ _ in }, reply: reply)
+    }
+
+    func addDomains(_ domains: [String], reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.addDomains(domains) }, reply: reply)
+    }
+
+    func removeDomain(_ domain: String, passcode: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.removeDomain(domain, passcode: passcode) }, reply: reply)
+    }
+
+    func setPasscode(_ newPasscode: String, currentPasscode: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.setPasscode(newPasscode, currentPasscode: currentPasscode) }, reply: reply)
+    }
+
+    func requestUnlock(reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.requestUnlock() }, reply: reply)
+    }
+
+    func cancelUnlock(reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.cancelUnlock() }, reply: reply)
+    }
+
+    func pause(minutes: Int, passcode: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.pause(minutes: minutes, passcode: passcode) }, reply: reply)
+    }
+
+    func resume(reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.resume() }, reply: reply)
+    }
+
+    func authorizeUninstall(passcode: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.authorizeUninstall(passcode: passcode) }, reply: reply)
+    }
+}
+
+/// Watches a file or folder with a kqueue vnode source. Re-opens after delete/rename.
+final class PathWatcher: @unchecked Sendable {
+    private let path: String
+    private let queue: DispatchQueue
+    private let onChange: @Sendable () -> Void
+    private var source: DispatchSourceFileSystemObject?
+
+    init(path: String, queue: DispatchQueue, onChange: @escaping @Sendable () -> Void) {
+        self.path = path
+        self.queue = queue
+        self.onChange = onChange
+    }
+
+    /// Must run on `queue`. No-op if already armed.
+    func arm() {
+        guard source == nil else { return }
+        let descriptor = open(path, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor,
+            eventMask: [.write, .extend, .delete, .rename, .attrib, .revoke],
+            queue: queue
+        )
+        source.setEventHandler { [weak self] in
+            guard let self, let source = self.source else { return }
+            let events = source.data
+            if events.contains(.delete) || events.contains(.rename) || events.contains(.revoke) {
+                source.cancel()
+                self.source = nil
+            }
+            self.onChange()
+        }
+        source.setCancelHandler {
+            close(descriptor)
+        }
+        self.source = source
+        source.resume()
+    }
+}

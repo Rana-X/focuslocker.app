@@ -3,11 +3,11 @@ import SwiftUI
 
 @MainActor
 final class ManagerWindowController: NSWindowController, NSWindowDelegate {
-    init(model: AppModel) {
-        let rootView = ManagerView(model: model)
+    init(model: AppModel, siteModel: SiteBlockerModel) {
+        let rootView = ManagerView(model: model, siteModel: siteModel)
         let hostingController = NSHostingController(rootView: rootView)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 700),
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -16,7 +16,7 @@ final class ManagerWindowController: NSWindowController, NSWindowDelegate {
         window.title = "Focus Locker"
         window.tabbingMode = .disallowed
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 460, height: 520)
+        window.minSize = NSSize(width: 560, height: 640)
         window.center()
         window.contentViewController = hostingController
 

@@ -3,16 +3,37 @@ import SwiftUI
 
 struct ManagerView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var siteModel: SiteBlockerModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Focus Locker")
+                .font(.system(size: 30, weight: .bold, design: .rounded))
+                .padding([.top, .horizontal], 24)
+                .padding(.bottom, 8)
+
+            TabView {
+                SiteBlockerView(model: siteModel)
+                    .tabItem { Label("Websites", systemImage: "globe") }
+                AppLockerView(model: model)
+                    .tabItem { Label("Apps", systemImage: "app.badge") }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
+        }
+        .frame(minWidth: 560, minHeight: 640)
+    }
+}
+
+/// The original app-locking screen.
+struct AppLockerView: View {
+    @ObservedObject var model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Focus Locker")
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                Text("Lock the apps you want kept closed while this utility is running.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
+            Text("Lock apps you want kept closed.")
+                .font(.title3)
+                .foregroundStyle(.secondary)
 
             if model.hasActiveLocks {
                 VStack(alignment: .leading, spacing: 12) {
@@ -80,7 +101,6 @@ struct ManagerView: View {
             }
         }
         .padding(22)
-        .frame(minWidth: 460, minHeight: 520)
     }
 }
 

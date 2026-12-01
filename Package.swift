@@ -18,11 +18,19 @@ let package = Package(
         .executable(
             name: "FocusLockerAgent",
             targets: ["FocusLockerAgent"]
+        ),
+        .executable(
+            name: "FocusLockerEnforcer",
+            targets: ["FocusLockerEnforcer"]
         )
     ],
     targets: [
         .target(
-            name: "FocusLockerKit"
+            name: "BlockerCore"
+        ),
+        .target(
+            name: "FocusLockerKit",
+            dependencies: ["BlockerCore"]
         ),
         .executableTarget(
             name: "FocusLocker",
@@ -31,6 +39,14 @@ let package = Package(
         .executableTarget(
             name: "FocusLockerAgent",
             dependencies: ["FocusLockerKit"]
+        ),
+        .executableTarget(
+            name: "FocusLockerEnforcer",
+            dependencies: ["BlockerCore"]
+        ),
+        .testTarget(
+            name: "BlockerCoreTests",
+            dependencies: ["BlockerCore"]
         )
     ]
 )

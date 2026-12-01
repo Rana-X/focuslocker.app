@@ -4,6 +4,7 @@ import Combine
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var model: AppModel!
+    private var siteBlockerModel: SiteBlockerModel!
     private var managerWindowController: ManagerWindowController!
     private var lockEnforcer: LockEnforcer!
     private var helperRegistrationController: HelperRegistrationController!
@@ -25,13 +26,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.retryBackgroundHelper()
         }
 
-        let managerWindowController = ManagerWindowController(model: model)
+        let siteBlockerModel = SiteBlockerModel()
+        let managerWindowController = ManagerWindowController(model: model, siteModel: siteBlockerModel)
         let lockEnforcer = LockEnforcer(model: model)
         let helperRegistrationController = HelperRegistrationController()
         let agentXPCClient = AgentXPCClient()
         let updaterController = UpdaterController()
 
         self.model = model
+        self.siteBlockerModel = siteBlockerModel
         self.managerWindowController = managerWindowController
         self.lockEnforcer = lockEnforcer
         self.helperRegistrationController = helperRegistrationController

@@ -41,6 +41,9 @@ iconutil -c icns "$ICONSET_DIR" -o "$ICNS_FILE"
 
 cp "$BUILD_DIR/$APP_NAME" "$APP_DIR/Contents/MacOS/$APP_NAME"
 cp "$BUILD_DIR/$AGENT_NAME" "$AGENT_APP_DIR/Contents/MacOS/$AGENT_NAME"
+cp "$BUILD_DIR/FocusLockerEnforcer" "$APP_DIR/Contents/MacOS/FocusLockerEnforcer"
+install -m 755 "$ROOT_DIR/scripts/install.sh" "$APP_DIR/Contents/Resources/install.sh"
+install -m 755 "$ROOT_DIR/scripts/uninstall.sh" "$APP_DIR/Contents/Resources/uninstall.sh"
 cp "$ROOT_DIR/AppResources/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT_DIR/AppResources/$AGENT_NAME-Info.plist" "$AGENT_APP_DIR/Contents/Info.plist"
 cp "$ICNS_FILE" "$APP_DIR/Contents/Resources/AppIcon.icns"
@@ -48,6 +51,7 @@ cp "$ICNS_FILE" "$AGENT_APP_DIR/Contents/Resources/AppIcon.icns"
 
 chmod +x "$APP_DIR/Contents/MacOS/$APP_NAME"
 chmod +x "$AGENT_APP_DIR/Contents/MacOS/$AGENT_NAME"
+codesign --force --sign - --identifier com.focuslocker.enforcer "$APP_DIR/Contents/MacOS/FocusLockerEnforcer" >/dev/null
 codesign --force --sign - "$AGENT_APP_DIR" >/dev/null
 codesign --force --sign - "$APP_DIR" >/dev/null
 
