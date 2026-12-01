@@ -14,7 +14,7 @@ final class SiteBlockerModel: ObservableObject {
     }
 
     @Published private(set) var connection: Connection = .checking
-    @Published private(set) var status: EnforcerStatus?
+    @Published var status: EnforcerStatus?
     @Published var message: String?
     @Published var messageIsError = false
     @Published var newSiteText = ""
@@ -26,7 +26,7 @@ final class SiteBlockerModel: ObservableObject {
     /// DEBUG demo data: no daemon calls.
     private(set) var isDemo = false
 
-    private let client: EnforcerClient
+    let client: EnforcerClient
     private var pollTimer: Timer?
 
     init(client: EnforcerClient = EnforcerClient()) {
@@ -206,12 +206,12 @@ final class SiteBlockerModel: ObservableObject {
         }
     }
 
-    private func show(_ text: String, isError: Bool) {
+    func show(_ text: String, isError: Bool) {
         message = text
         messageIsError = isError
     }
 
-    private func run(
+    func run(
         showSuccess: String?,
         _ action: @escaping @Sendable (EnforcerClient) async -> EnforcerReply,
         onSuccess: (() -> Void)? = nil
@@ -246,6 +246,11 @@ final class SiteBlockerModel: ObservableObject {
     }
 
     #if DEBUG
+    /// Demo only: change the fake vault without a daemon.
+    func setDemoVault(_ vault: VaultStatus) {
+        status?.vault = vault
+    }
+
     /// Shows fixed demo data (screenshots, design review). No daemon calls.
     func applyDemo(status: EnforcerStatus?, connection: Connection, note: String? = nil) {
         isDemo = true

@@ -21,6 +21,11 @@ public struct EnforcementPaths: Sendable {
         stateURL: URL(fileURLWithPath: "/Library/Application Support/FocusLocker/state.json")
     )
 
+    /// Time Vault secrets. Same root-only folder as the state. Never deleted by uninstall.
+    public var vaultURL: URL {
+        stateURL.deletingLastPathComponent().appendingPathComponent("vault.json")
+    }
+
     public var firefoxPoliciesURL: URL {
         firefoxAppURL.appendingPathComponent("Contents/Resources/distribution/policies.json")
     }

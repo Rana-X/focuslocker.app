@@ -38,7 +38,17 @@ if [[ -x "$BIN_DEST" ]]; then
 fi
 
 rm -f "$PLIST_DEST" "$BIN_DEST"
-rm -rf "$STATE_DIR" "$LOG_DIR"
+# Keep the Time Vault (vault.json): it may hold the only copy of the lockadmin password.
+# Everything else in the state folder goes.
+if [[ -d "$STATE_DIR" ]]; then
+  find "$STATE_DIR" -mindepth 1 -maxdepth 1 ! -name 'vault*.json' -exec rm -rf {} +
+  if [[ -n "$(find "$STATE_DIR" -maxdepth 1 -name 'vault*.json' -print -quit)" ]]; then
+    print "Kept the Time Vault in $STATE_DIR (root only). Reinstall to use it again."
+  else
+    rmdir "$STATE_DIR" 2>/dev/null || true
+  fi
+fi
+rm -rf "$LOG_DIR"
 dscacheutil -flushcache || true
 killall -HUP mDNSResponder 2>/dev/null || true
 

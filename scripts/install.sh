@@ -7,7 +7,12 @@
 #
 # Builds nothing. Copies the already-built app to /Applications, installs the
 # enforcer daemon, and starts it. Safe to run again over a running install:
-# keeps your list and 24h timer. An old friend-passcode hash is ignored and dropped.
+# keeps your list, 24h timer and Time Vault (state.json + vault.json are never touched here).
+# An old friend-passcode hash is ignored and dropped.
+#
+# After scripts/lockdown.sh your account is Standard and cannot sudo. Reinstall as lockadmin
+# (password: Focus Locker -> Vault -> request, wait 24h):
+#   su lockadmin        then   sudo /path/to/focuslocker.app/scripts/install.sh
 
 set -euo pipefail
 
@@ -20,7 +25,8 @@ LOG_DIR="/Library/Logs/FocusLocker"
 say()  { print -P "%B==>%b $*"; }
 fail() { print -P "%F{red}%BError:%b%f $*" >&2; exit 1; }
 
-[[ $EUID -eq 0 ]] || fail "Run with sudo:  sudo $0 ${1:-}"
+[[ $EUID -eq 0 ]] || fail "Run with sudo:  sudo $0 ${1:-}
+  Standard account (after lockdown)? First:  su lockadmin   (password from Focus Locker -> Vault)"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 

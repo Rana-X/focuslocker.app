@@ -29,6 +29,12 @@ struct EnforcerReply: Sendable {
     var error: EnforcerClientError?
 }
 
+/// Vault reply with a secret (setup digits or timed reveal). Never stored by the app.
+struct VaultSecretReply: Sendable {
+    var secret: VaultSecret?
+    var error: EnforcerClientError?
+}
+
 /// App -> root daemon over the privileged Mach service.
 final class EnforcerClient: @unchecked Sendable {
     private let lock = NSLock()
@@ -70,34 +76,77 @@ final class EnforcerClient: @unchecked Sendable {
         await call { $0.tap(nonce: nonce, reply: $1) }
     }
 
+    // MARK: Time Vault
+
+    func vaultCreateCode(_ id: VaultEntryID) async -> EnforcerReply {
+        await call { $0.vaultCreateCode(id.rawValue, reply: $1) }
+    }
+
+    func vaultSeal(_ id: VaultEntryID) async -> EnforcerReply {
+        await call { $0.vaultSeal(id.rawValue, reply: $1) }
+    }
+
+    func vaultRequestReveal(_ id: VaultEntryID) async -> EnforcerReply {
+        await call { $0.vaultRequestReveal(id.rawValue, reply: $1) }
+    }
+
+    func vaultCancelReveal(_ id: VaultEntryID) async -> EnforcerReply {
+        await call { $0.vaultCancelReveal(id.rawValue, reply: $1) }
+    }
+
+    func vaultSetupSecret(_ id: VaultEntryID) async -> VaultSecretReply {
+        await callSecret { $0.vaultSetupSecret(id.rawValue, reply: $1) }
+    }
+
+    func vaultReveal(_ id: VaultEntryID) async -> VaultSecretReply {
+        await callSecret { $0.vaultReveal(id.rawValue, reply: $1) }
+    }
+
     private func call(_ body: @escaping @Sendable (EnforcerXPCProtocol, @escaping @Sendable (Data?, String?) -> Void) -> Void) async -> EnforcerReply {
-        await withCheckedContinuation { (continuation: CheckedContinuation<EnforcerReply, Never>) in
+        let (data, error) = await raw(body)
+        var reply = EnforcerReply(status: nil, error: error)
+        if let data {
+            if let status = try? JSONCoding.decoder.decode(EnforcerStatus.self, from: data) {
+                reply.status = status
+            } else if reply.error == nil {
+                reply.error = .badReply
+            }
+        }
+        return reply
+    }
+
+    private func callSecret(_ body: @escaping @Sendable (EnforcerXPCProtocol, @escaping @Sendable (Data?, String?) -> Void) -> Void) async -> VaultSecretReply {
+        let (data, error) = await raw(body)
+        var reply = VaultSecretReply(secret: nil, error: error)
+        if let data {
+            if let secret = try? JSONCoding.decoder.decode(VaultSecret.self, from: data) {
+                reply.secret = secret
+            } else if reply.error == nil {
+                reply.error = .badReply
+            }
+        }
+        return reply
+    }
+
+    private func raw(_ body: @escaping @Sendable (EnforcerXPCProtocol, @escaping @Sendable (Data?, String?) -> Void) -> Void) async -> (Data?, EnforcerClientError?) {
+        await withCheckedContinuation { (continuation: CheckedContinuation<(Data?, EnforcerClientError?), Never>) in
             let once = OnceFlag()
-            let finish: @Sendable (EnforcerReply) -> Void = { reply in
-                if once.claim() { continuation.resume(returning: reply) }
+            let finish: @Sendable (Data?, EnforcerClientError?) -> Void = { data, error in
+                if once.claim() { continuation.resume(returning: (data, error)) }
             }
 
             let connection = currentConnection()
             let proxy = connection.remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
-                finish(EnforcerReply(status: nil, error: .notInstalled(error.localizedDescription)))
+                finish(nil, .notInstalled(error.localizedDescription))
             }
             guard let enforcer = proxy as? EnforcerXPCProtocol else {
-                finish(EnforcerReply(status: nil, error: .notInstalled("No connection.")))
+                finish(nil, .notInstalled("No connection."))
                 return
             }
 
             body(enforcer) { data, message in
-                var reply = EnforcerReply()
-                if let data {
-                    if let status = try? JSONCoding.decoder.decode(EnforcerStatus.self, from: data) {
-                        reply.status = status
-                    } else {
-                        reply.error = .badReply
-                    }
-                }
-                if let message { reply.error = .rejected(message) }
-                finish(reply)
+                finish(data, message.map { .rejected($0) })
             }
         }
     }

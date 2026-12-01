@@ -11,6 +11,7 @@ final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable
 
     private let paths: EnforcementPaths
     private let service: EnforcerService
+    private let vault: VaultService
     private let engine: EnforcementEngine
     private let listener: NSXPCListener
     private let clientRequirement: String?
@@ -22,6 +23,7 @@ final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable
     init(paths: EnforcementPaths = .system) {
         self.paths = paths
         self.service = EnforcerService(store: EnforcerStateStore(url: paths.stateURL))
+        self.vault = VaultService(store: VaultStore(url: paths.vaultURL))
         self.engine = EnforcementEngine(paths: paths)
         self.listener = NSXPCListener(machServiceName: EnforcerConstants.machServiceName)
         if let team = CodeSigningInfo.currentTeamID() {
@@ -79,6 +81,7 @@ final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable
     /// Must run on `queue`.
     private func reconcile(reason: String) {
         service.refresh()
+        vault.refresh()
         let active = service.enforcementActive
         let report = active ? engine.apply(domains: service.state.domains) : engine.teardown()
         service.lastAppliedAt = Date()
@@ -133,7 +136,10 @@ final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable
             newConnection.setCodeSigningRequirement(clientRequirement)
         }
         newConnection.exportedInterface = NSXPCInterface(with: EnforcerXPCProtocol.self)
-        newConnection.exportedObject = EnforcerXPCHandler(daemon: self)
+        // Root-only vault calls (lockdown script) are decided by the caller's effective uid.
+        // The app runs as the user, so it can never make them.
+        let caller: VaultCaller = newConnection.effectiveUserIdentifier == 0 ? .root : .user
+        newConnection.exportedObject = EnforcerXPCHandler(daemon: self, caller: caller)
         newConnection.resume()
         return true
     }
@@ -155,17 +161,62 @@ final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable
             if reconcileAfter {
                 reconcile(reason: "command")
             }
-            let data = try? JSONCoding.encoder.encode(service.status())
-            reply(data, errorMessage)
+            reply(statusData(), errorMessage)
+        }
+    }
+
+    /// Must run on `queue`.
+    private func statusData() -> Data? {
+        var status = service.status()
+        status.vault = vault.status()
+        return try? JSONCoding.encoder.encode(status)
+    }
+
+    /// Vault command that changes nothing on disk outside the vault. Replies with status.
+    func performVault(
+        _ what: String,
+        _ action: @escaping @Sendable (VaultService) throws -> Void,
+        reply: @escaping @Sendable (Data?, String?) -> Void
+    ) {
+        queue.async { [self] in
+            var errorMessage: String?
+            do {
+                try action(vault)
+                enforcerLog.notice("Vault: \(what, privacy: .public)")
+            } catch {
+                errorMessage = error.localizedDescription
+                enforcerLog.notice("Vault refused: \(what, privacy: .public)")
+            }
+            reply(statusData(), errorMessage)
+        }
+    }
+
+    /// Vault command that hands out a secret. Replies with `VaultSecret` JSON. Never logs the secret.
+    func performVaultSecret(
+        _ what: String,
+        _ action: @escaping @Sendable (VaultService) throws -> VaultSecret,
+        reply: @escaping @Sendable (Data?, String?) -> Void
+    ) {
+        queue.async { [self] in
+            do {
+                let secret = try action(vault)
+                enforcerLog.notice("Vault: \(what, privacy: .public)")
+                reply(try JSONCoding.encoder.encode(secret), nil)
+            } catch {
+                enforcerLog.notice("Vault refused: \(what, privacy: .public)")
+                reply(nil, error.localizedDescription)
+            }
         }
     }
 }
 
 final class EnforcerXPCHandler: NSObject, EnforcerXPCProtocol {
     private let daemon: EnforcerDaemon
+    private let caller: VaultCaller
 
-    init(daemon: EnforcerDaemon) {
+    init(daemon: EnforcerDaemon, caller: VaultCaller) {
         self.daemon = daemon
+        self.caller = caller
     }
 
     func getStatus(reply: @escaping @Sendable (Data?, String?) -> Void) {
@@ -206,6 +257,56 @@ final class EnforcerXPCHandler: NSObject, EnforcerXPCProtocol {
 
     func tap(nonce: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
         daemon.perform(reconcileAfter: false, { $0.tap(nonce: nonce) }, reply: reply)
+    }
+
+    // MARK: Time Vault
+
+    func vaultCreateCode(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.performVault("create code \(entry)", { try $0.createCode(VaultService.entryID(entry)) }, reply: reply)
+    }
+
+    func vaultSetupSecret(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.performVaultSecret("setup view \(entry)", { try $0.setupSecret(VaultService.entryID(entry)) }, reply: reply)
+    }
+
+    func vaultSeal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        let caller = self.caller
+        daemon.performVault("seal \(entry)", { try $0.seal(VaultService.entryID(entry), caller: caller) }, reply: reply)
+    }
+
+    func vaultRequestReveal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.performVault("request \(entry)", { try $0.requestReveal(VaultService.entryID(entry)) }, reply: reply)
+    }
+
+    func vaultCancelReveal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.performVault("cancel \(entry)", { try $0.cancelReveal(VaultService.entryID(entry)) }, reply: reply)
+    }
+
+    func vaultReveal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.performVaultSecret("reveal \(entry)", { try $0.reveal(VaultService.entryID(entry)) }, reply: reply)
+    }
+
+    func vaultRaiseDelay(hours: Int, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.performVault("raise delay to \(hours)h", { try $0.raiseDelay(to: TimeInterval(hours) * 3600) }, reply: reply)
+    }
+
+    func vaultCreateAdminSecret(reply: @escaping @Sendable (Data?, String?) -> Void) {
+        let caller = self.caller
+        daemon.performVaultSecret("create admin password", { try $0.createAdminSecret(caller: caller) }, reply: reply)
+    }
+
+    func vaultReadAdminSecret(reply: @escaping @Sendable (Data?, String?) -> Void) {
+        let caller = self.caller
+        daemon.performVaultSecret("read admin password (root)", { try $0.adminSecret(caller: caller) }, reply: reply)
+    }
+
+    func vaultCheckAdminSecret(_ secret: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        let caller = self.caller
+        daemon.performVault("check admin password", { service in
+            guard try service.adminSecretMatches(secret, caller: caller) else {
+                throw VaultError.adminMismatch
+            }
+        }, reply: reply)
     }
 }
 

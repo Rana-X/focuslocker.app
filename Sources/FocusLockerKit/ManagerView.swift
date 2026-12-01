@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum ManagerTab: String, CaseIterable, Identifiable {
-    case websites, apps, settings
+    case websites, apps, vault, settings
 
     var id: String { rawValue }
 
@@ -10,6 +10,7 @@ enum ManagerTab: String, CaseIterable, Identifiable {
         switch self {
         case .websites: return "Websites"
         case .apps: return "Apps"
+        case .vault: return "Vault"
         case .settings: return "Settings"
         }
     }
@@ -18,16 +19,18 @@ enum ManagerTab: String, CaseIterable, Identifiable {
         switch self {
         case .websites: return "globe"
         case .apps: return "square.grid.2x2"
+        case .vault: return "lock.shield"
         case .settings: return "gearshape"
         }
     }
 }
 
-/// Which screen is showing. Shared with the main menu (⌘1, ⌘2, ⌘3).
+/// Which screen is showing. Shared with the main menu (⌘1–⌘4).
 @MainActor
 final class ManagerNavigation: ObservableObject {
     @Published var tab: ManagerTab = .websites
     @Published var showTapChallenge = false
+    @Published var vaultSheet: VaultSheet?
 }
 
 struct ManagerView: View {
@@ -48,6 +51,8 @@ struct ManagerView: View {
                     SiteBlockerView(model: siteModel, navigation: navigation)
                 case .apps:
                     AppLockerView(model: model)
+                case .vault:
+                    VaultView(model: siteModel, navigation: navigation)
                 case .settings:
                     SettingsView(model: model, siteModel: siteModel)
                 }
@@ -423,7 +428,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 SectionLabel("About")
                 HStack {
-                    Text("Focus Locker \(Self.version)").bodyStyle()
+                    Text("Focus Locker \(AboutInfo.version)").bodyStyle()
                     Spacer()
                     if let check = model.checkForUpdates {
                         Button("Check for updates", action: check)
@@ -432,15 +437,19 @@ struct SettingsView: View {
                 }
                 .card()
             }
+
+            HStack(spacing: 8) {
+                Text("Version \(AboutInfo.versionWithBuild) · \(AboutInfo.copyright)").labelStyle()
+                Button("Licenses") { AboutInfo.openLicenses() }
+                    .buttonStyle(QuietButtonStyle())
+                    .accessibilityHint("Opens third-party licenses")
+            }
+            .padding(.horizontal, 4)
         }
     }
 
     private func browserList(_ browsers: [String]) -> String {
         browsers.isEmpty ? "All browsers" : browsers.joined(separator: ", ")
-    }
-
-    private static var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
     }
 }
 

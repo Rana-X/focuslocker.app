@@ -26,6 +26,30 @@ public enum EnforcerConstants {
     func startTapChallenge(reply: @escaping @Sendable (Data?, String?) -> Void)
     /// One click on Disable. Send the latest `tap.nonce`. Status carries the next one.
     func tap(nonce: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+
+    // MARK: Time Vault (daemon 3.1.0+). `entry` is a `VaultEntryID` raw value.
+    // Replies marked "status" carry `EnforcerStatus` JSON; "secret" carry `VaultSecret` JSON.
+
+    /// Status. Make or remake a 4-digit Screen Time code (refused once sealed).
+    func vaultCreateCode(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Secret. Unsealed Screen Time code, for the one-time digit guide.
+    func vaultSetupSecret(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Status. Seal forever. `macAdmin` needs a root caller.
+    func vaultSeal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Status. Start the wait (default 24h).
+    func vaultRequestReveal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Status. Cancel the wait or hide again. Always allowed.
+    func vaultCancelReveal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Secret. Only inside the 10-minute window after the wait.
+    func vaultReveal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Status. Make the wait longer. There is no way to make it shorter.
+    func vaultRaiseDelay(hours: Int, reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Secret. Root only: new `lockadmin` password for scripts/lockdown.sh. Refused once sealed.
+    func vaultCreateAdminSecret(reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Secret. Root only: the stored `lockadmin` password (lockdown.sh --resume re-verifies with it).
+    func vaultReadAdminSecret(reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Status. Root only: error unless `secret` equals the saved `lockadmin` password.
+    func vaultCheckAdminSecret(_ secret: String, reply: @escaping @Sendable (Data?, String?) -> Void)
 }
 
 public enum CodeSigningInfo {

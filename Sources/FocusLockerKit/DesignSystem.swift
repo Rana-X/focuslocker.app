@@ -460,28 +460,54 @@ struct LockGlyph: View {
 }
 
 extension NSImage {
-    /// Menu bar template version of the lock glyph (single color, keyhole cut out).
+    /// Menu bar template version of the lock glyph: black + alpha, keyhole cut out,
+    /// `isTemplate = true` so macOS tints it for light and dark menu bars.
+    /// Ships explicit 1x and 2x bitmaps, pixel-snapped, so it stays crisp at 16–18 pt.
     static func lockTemplate(size: CGFloat = 18, open: Bool = false) -> NSImage {
-        let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let inset = rect.insetBy(dx: 1, dy: 1)
-            var t = LockGeometry.transform(into: inset)
-            let shackle = LockGeometry.shackleCenterline(lift: open ? 64 : 0)
-                .copy(strokingWithWidth: LockGeometry.shackleWidth * 1.1, lineCap: .round, lineJoin: .round, miterLimit: 10)
-            ctx.setFillColor(NSColor.black.cgColor)
-            if let path = shackle.copy(using: &t) {
-                ctx.addPath(path)
-                ctx.fillPath()
+        let image = NSImage(size: NSSize(width: size, height: size))
+        for scale in [1, 2] as [CGFloat] {
+            if let rep = lockTemplateRep(points: size, scale: scale, open: open) {
+                image.addRepresentation(rep)
             }
-            let body = CGMutablePath()
-            body.addPath(CGPath(roundedRect: LockGeometry.bodyRect, cornerWidth: LockGeometry.bodyRadius,
-                                cornerHeight: LockGeometry.bodyRadius, transform: &t))
-            body.addPath(CGPath(ellipseIn: LockGeometry.keyholeRect, transform: &t))
-            ctx.addPath(body)
-            ctx.fillPath(using: .evenOdd)
-            return true
         }
         image.isTemplate = true
         return image
+    }
+
+    private static func lockTemplateRep(points: CGFloat, scale: CGFloat, open: Bool) -> NSBitmapImageRep? {
+        let pixels = Int((points * scale).rounded())
+        guard let ctx = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        // Flip to the glyph's y-down grid, in pixels.
+        ctx.translateBy(x: 0, y: CGFloat(pixels))
+        ctx.scaleBy(x: 1, y: -1)
+        // ~1 pt breathing room top and bottom; the lock fills the rest.
+        let inset = CGRect(x: 0, y: 0, width: pixels, height: pixels).insetBy(dx: scale, dy: scale)
+        // Open lock: include the lifted shackle so it is not cut off at the top.
+        let lift: CGFloat = open ? 64 : 0
+        let glyph = CGRect(x: LockGeometry.bounds.minX, y: LockGeometry.bounds.minY - lift,
+                           width: LockGeometry.bounds.width, height: LockGeometry.bounds.height + lift)
+        let fit = min(inset.width / glyph.width, inset.height / glyph.height)
+        var t = CGAffineTransform(translationX: inset.midX - glyph.midX * fit, y: inset.midY - glyph.midY * fit)
+            .scaledBy(x: fit, y: fit)
+        // Thicker shackle than the big glyph so it reads at menu bar size.
+        let shackle = LockGeometry.shackleCenterline(lift: lift)
+            .copy(strokingWithWidth: LockGeometry.shackleWidth * 1.3, lineCap: .round, lineJoin: .round, miterLimit: 10)
+        ctx.setFillColor(NSColor.black.cgColor)
+        if let path = shackle.copy(using: &t) {
+            ctx.addPath(path)
+            ctx.fillPath()
+        }
+        let body = CGMutablePath()
+        body.addPath(CGPath(roundedRect: LockGeometry.bodyRect, cornerWidth: LockGeometry.bodyRadius,
+                            cornerHeight: LockGeometry.bodyRadius, transform: &t))
+        body.addPath(CGPath(ellipseIn: LockGeometry.keyholeRect.insetBy(dx: -6, dy: -6), transform: &t))
+        ctx.addPath(body)
+        ctx.fillPath(using: .evenOdd)
+        guard let cgImage = ctx.makeImage() else { return nil }
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        rep.size = NSSize(width: points, height: points)
+        return rep
     }
 }

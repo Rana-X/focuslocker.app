@@ -16,6 +16,9 @@ settings:
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "Apple Development"
     PROVISIONING_PROFILE_SPECIFIER: ""
+    # One version for the app, the login-item helper and the enforcer binary.
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "200"
 targets:
   BlockerCore:
     type: library.static
@@ -74,6 +77,9 @@ targets:
       - Sources/FocusLockerAgent
       - path: AppResources/Assets.xcassets
         buildPhase: resources
+      # Full 10-size icon (scripts/make-app-icon.sh). actool's own AppIcon.icns is thinned.
+      - path: AppResources/AppIcon.icns
+        buildPhase: resources
     dependencies:
       - target: FocusLockerKit
     settings:
@@ -81,7 +87,8 @@ targets:
         PRODUCT_NAME: FocusLockerAgent
         PRODUCT_BUNDLE_IDENTIFIER: com.focuslocker.agent
         INFOPLIST_FILE: AppResources/FocusLockerAgent-Info.plist
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Empty on purpose: AppResources/AppIcon.icns (all sizes) is the icon, not actool's thinned one.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
         SKIP_INSTALL: YES
   FocusLocker:
     type: application
@@ -89,6 +96,11 @@ targets:
     sources:
       - Sources/FocusLocker
       - path: AppResources/Assets.xcassets
+        buildPhase: resources
+      # Full 10-size icon (scripts/make-app-icon.sh). actool's own AppIcon.icns is thinned.
+      - path: AppResources/AppIcon.icns
+        buildPhase: resources
+      - path: THIRD_PARTY_NOTICES.md
         buildPhase: resources
     dependencies:
       - target: FocusLockerKit
@@ -103,7 +115,8 @@ targets:
         PRODUCT_NAME: FocusLocker
         PRODUCT_BUNDLE_IDENTIFIER: com.focuslocker.app
         INFOPLIST_FILE: AppResources/Info.plist
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Empty on purpose: AppResources/AppIcon.icns (all sizes) is the icon, not actool's thinned one.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
         OTHER_LDFLAGS: "$(inherited) -ObjC"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"
     postBuildScripts:

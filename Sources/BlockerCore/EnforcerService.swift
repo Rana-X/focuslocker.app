@@ -42,6 +42,8 @@ public struct EnforcerStatus: Codable, Equatable, Sendable {
     public var lastErrors: [String]
     public var coveredBrowsers: [String]
     public var daemonVersion: String
+    /// Time Vault (no secrets). Nil from a daemon older than 3.1.0. Filled in by the daemon.
+    public var vault: VaultStatus?
 
     public init(
         domains: [String],
@@ -54,7 +56,8 @@ public struct EnforcerStatus: Codable, Equatable, Sendable {
         lastAppliedAt: Date?,
         lastErrors: [String],
         coveredBrowsers: [String],
-        daemonVersion: String
+        daemonVersion: String,
+        vault: VaultStatus? = nil
     ) {
         self.domains = domains
         self.unlockState = unlockState
@@ -67,6 +70,7 @@ public struct EnforcerStatus: Codable, Equatable, Sendable {
         self.lastErrors = lastErrors
         self.coveredBrowsers = coveredBrowsers
         self.daemonVersion = daemonVersion
+        self.vault = vault
     }
 
     /// Locked actions are allowed right now (24h timer open or tap window open).
@@ -81,7 +85,7 @@ public struct EnforcerStatus: Codable, Equatable, Sendable {
 public final class EnforcerService: @unchecked Sendable {
     public static let maximumPauseMinutes = 120
     public static let uninstallGrace: TimeInterval = 10 * 60
-    public static let version = "3.0.0"
+    public static let version = "3.1.0"
 
     public private(set) var state: EnforcerState
     /// In memory only: a daemon restart drops progress and closes the window.

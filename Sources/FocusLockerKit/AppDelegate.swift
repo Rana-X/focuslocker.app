@@ -114,6 +114,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showAppsFromMenu() { show(tab: .apps) }
 
     @objc
+    private func showVaultFromMenu() { show(tab: .vault) }
+
+    @objc
+    private func showAboutFromMenu() { AboutInfo.showAboutPanel() }
+
+    @objc
     private func showSettingsFromMenu() { show(tab: .settings) }
 
     private func show(tab: ManagerTab) {
@@ -236,8 +242,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // App menu.
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Focus Locker",
-                        action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(menuItem("About Focus Locker", #selector(showAboutFromMenu)))
         appMenu.addItem(menuItem("Check for Updates…", #selector(checkForUpdatesFromMenu)))
         appMenu.addItem(.separator())
         appMenu.addItem(menuItem("Settings…", #selector(showSettingsFromMenu), key: ","))
@@ -263,11 +268,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         addSubmenu(editMenu, title: "Edit", to: mainMenu)
 
-        // View menu: the three screens.
+        // View menu: the four screens.
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(menuItem("Websites", #selector(showWebsitesFromMenu), key: "1"))
         viewMenu.addItem(menuItem("Apps", #selector(showAppsFromMenu), key: "2"))
-        viewMenu.addItem(menuItem("Settings", #selector(showSettingsFromMenu), key: "3"))
+        viewMenu.addItem(menuItem("Vault", #selector(showVaultFromMenu), key: "3"))
+        viewMenu.addItem(menuItem("Settings", #selector(showSettingsFromMenu), key: "4"))
         addSubmenu(viewMenu, title: "View", to: mainMenu)
 
         // Window menu.
@@ -305,6 +311,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Demo data for design review and screenshots. Touches nothing outside a temp folder:
     /// no daemon, no helper, no updater, no real lock list.
     private func launchDemo(_ demo: DemoMode) {
+        if let path = demo.menuIconPath {
+            DemoMode.renderMenuIconPreview(to: path)
+            NSApp.terminate(nil)
+            return
+        }
+        if let appearance = demo.appearance {
+            NSApp.appearance = NSAppearance(named: appearance)
+        }
+        if demo.showAbout {
+            AboutInfo.showAboutPanel()
+            if let path = demo.snapshotPath {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    DemoMode.snapshotAboutPanel(to: path)
+                    NSApp.terminate(nil)
+                }
+            }
+            return
+        }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FocusLockerDemo", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let defaults = UserDefaults(suiteName: "com.focuslocker.demo") ?? .standard
@@ -327,6 +351,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         managerWindowController = ManagerWindowController(model: model, siteModel: siteModel, navigation: navigation)
         showManager()
 
+        if let sheet = demo.vaultSheet {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [navigation] in
+                navigation.vaultSheet = sheet
+            }
+        }
         if demo.showTapSheet {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [navigation] in
                 navigation.showTapChallenge = true

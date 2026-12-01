@@ -9,6 +9,14 @@ import Foundation
 //   --teardown                     remove blocks (root, only when the daemon is stopped or unlocked)
 //   --authorize-uninstall          ask the daemon for permission to uninstall
 //                                  (open tap window after 1000 taps, or finished 24h timer)
+//   --daemon-version               print the RUNNING daemon's version
+//
+// Time Vault, for scripts/lockdown.sh. All need root (the daemon checks the caller's uid):
+//   --vault-create-admin-secret    new lockadmin password on stdout (refused once sealed)
+//   --vault-read-admin-secret      stored lockadmin password on stdout (lockdown.sh --resume)
+//   --vault-check-admin-secret     reads a password on stdin; exit 0 only if it equals the saved one
+//   --vault-seal <entry>           seal macAdmin / macScreenTime / iphoneScreenTime forever
+//   --vault-phase <entry>          print notSetUp / unsealed / sealed / waiting / visible (no root needed)
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 
@@ -57,7 +65,86 @@ func callDaemon(_ body: (EnforcerXPCProtocol, @escaping @Sendable (Data?, String
     return (box.data, box.error)
 }
 
+func requireRoot() {
+    guard getuid() == 0 else {
+        printError("Run as root (sudo).")
+        exit(1)
+    }
+}
+
+/// Runs a vault call that replies with a secret. Prints only the secret, nothing else, on stdout.
+func printVaultSecret(_ body: (EnforcerXPCProtocol, @escaping @Sendable (Data?, String?) -> Void) -> Void) -> Never {
+    requireRoot()
+    let (data, error) = callDaemon(body)
+    if let error { printError(error); exit(1) }
+    guard let data, let secret = try? JSONCoding.decoder.decode(VaultSecret.self, from: data),
+          !secret.secret.isEmpty else {
+        printError("No secret in the reply.")
+        exit(1)
+    }
+    FileHandle.standardOutput.write(Data((secret.secret + "\n").utf8))
+    exit(0)
+}
+
+func daemonStatus() -> EnforcerStatus? {
+    let (data, _) = callDaemon { proxy, reply in proxy.getStatus(reply: reply) }
+    guard let data else { return nil }
+    return try? JSONCoding.decoder.decode(EnforcerStatus.self, from: data)
+}
+
 switch arguments.first {
+case "--daemon-version":
+    guard let status = daemonStatus() else {
+        printError("Focus Locker protection is not running.")
+        exit(2)
+    }
+    print(status.daemonVersion)
+    exit(0)
+
+case "--vault-phase":
+    guard arguments.count == 2, let id = VaultEntryID(rawValue: arguments[1]) else {
+        printError("Usage: --vault-phase macAdmin|macScreenTime|iphoneScreenTime")
+        exit(64)
+    }
+    guard let status = daemonStatus() else {
+        printError("Focus Locker protection is not running.")
+        exit(2)
+    }
+    guard let vault = status.vault else {
+        printError("Protection is older than 3.1.0 (no vault). Install again.")
+        exit(3)
+    }
+    print(vault.entry(id).phase.rawValue)
+    exit(0)
+
+case "--vault-create-admin-secret":
+    printVaultSecret { proxy, reply in proxy.vaultCreateAdminSecret(reply: reply) }
+
+case "--vault-read-admin-secret":
+    printVaultSecret { proxy, reply in proxy.vaultReadAdminSecret(reply: reply) }
+
+case "--vault-check-admin-secret":
+    requireRoot()
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    var candidate = String(decoding: input, as: UTF8.self)
+    while candidate.hasSuffix("\n") || candidate.hasSuffix("\r") { candidate.removeLast() }
+    let (_, error) = callDaemon { proxy, reply in proxy.vaultCheckAdminSecret(candidate, reply: reply) }
+    if let error { printError(error); exit(1) }
+    print("Vault password matches.")
+    exit(0)
+
+case "--vault-seal":
+    requireRoot()
+    guard arguments.count == 2, VaultEntryID(rawValue: arguments[1]) != nil else {
+        printError("Usage: --vault-seal macAdmin|macScreenTime|iphoneScreenTime")
+        exit(64)
+    }
+    let entry = arguments[1]
+    let (_, error) = callDaemon { proxy, reply in proxy.vaultSeal(entry, reply: reply) }
+    if let error { printError(error); exit(1) }
+    print("Sealed \(entry).")
+    exit(0)
+
 case "--print-launchd-plist":
     let data = try LaunchDaemonPlist.data()
     FileHandle.standardOutput.write(data)
