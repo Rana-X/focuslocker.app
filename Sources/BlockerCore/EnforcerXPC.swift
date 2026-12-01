@@ -12,17 +12,20 @@ public enum EnforcerConstants {
 }
 
 /// App (and uninstall CLI) -> root daemon. Every reply is (status JSON, error message).
-/// Strings are used instead of optionals; an empty passcode means "none".
+/// Locked actions (remove, pause, uninstall) need an open unlock window; the daemon checks it.
 @objc public protocol EnforcerXPCProtocol {
     func getStatus(reply: @escaping @Sendable (Data?, String?) -> Void)
     func addDomains(_ domains: [String], reply: @escaping @Sendable (Data?, String?) -> Void)
-    func removeDomain(_ domain: String, passcode: String, reply: @escaping @Sendable (Data?, String?) -> Void)
-    func setPasscode(_ newPasscode: String, currentPasscode: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+    func removeDomain(_ domain: String, reply: @escaping @Sendable (Data?, String?) -> Void)
     func requestUnlock(reply: @escaping @Sendable (Data?, String?) -> Void)
     func cancelUnlock(reply: @escaping @Sendable (Data?, String?) -> Void)
-    func pause(minutes: Int, passcode: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+    func pause(minutes: Int, reply: @escaping @Sendable (Data?, String?) -> Void)
     func resume(reply: @escaping @Sendable (Data?, String?) -> Void)
-    func authorizeUninstall(passcode: String, reply: @escaping @Sendable (Data?, String?) -> Void)
+    func authorizeUninstall(reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// Starts the tap challenge at 0. Status carries the first nonce in `tap.nonce`.
+    func startTapChallenge(reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// One click on Disable. Send the latest `tap.nonce`. Status carries the next one.
+    func tap(nonce: String, reply: @escaping @Sendable (Data?, String?) -> Void)
 }
 
 public enum CodeSigningInfo {

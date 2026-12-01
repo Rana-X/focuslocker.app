@@ -8,7 +8,7 @@ import Foundation
 //   --status                       print daemon status as JSON (talks to the daemon)
 //   --teardown                     remove blocks (root, only when the daemon is stopped or unlocked)
 //   --authorize-uninstall          ask the daemon for permission to uninstall
-//                                  (friend passcode or finished 24h timer)
+//                                  (open tap window after 1000 taps, or finished 24h timer)
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 
@@ -57,12 +57,6 @@ func callDaemon(_ body: (EnforcerXPCProtocol, @escaping @Sendable (Data?, String
     return (box.data, box.error)
 }
 
-func readSecret(prompt: String) -> String {
-    var buffer = [CChar](repeating: 0, count: 256)
-    guard let result = readpassphrase(prompt, &buffer, buffer.count, 0) else { return "" }
-    return String(cString: result)
-}
-
 switch arguments.first {
 case "--print-launchd-plist":
     let data = try LaunchDaemonPlist.data()
@@ -76,24 +70,14 @@ case "--status":
     exit(data == nil ? 1 : 0)
 
 case "--authorize-uninstall":
-    // First try with no passcode: works when the 24h unlock window is open.
-    var (_, error) = callDaemon { proxy, reply in proxy.authorizeUninstall(passcode: "", reply: reply) }
-    if let firstError = error, firstError.contains("not running") || firstError.contains("did not answer") {
-        printError(firstError)
-        exit(2)
-    }
-    if error != nil {
-        print("Uninstall is locked.")
-        print("Your friend types the friend passcode below (or press Return to cancel).")
-        let passcode = readSecret(prompt: "Friend passcode: ")
-        guard !passcode.isEmpty else {
-            printError("Cancelled. Tip: start the 24-hour unlock timer in the app, then come back.")
-            exit(1)
-        }
-        (_, error) = callDaemon { proxy, reply in proxy.authorizeUninstall(passcode: passcode, reply: reply) }
-    }
+    // The daemon decides: an open unlock window (1000 taps, or finished 24h timer) is required.
+    let (_, error) = callDaemon { proxy, reply in proxy.authorizeUninstall(reply: reply) }
     if let error {
-        printError(error)
+        if error.contains("not running") || error.contains("did not answer") {
+            printError(error)
+            exit(2)
+        }
+        printError("Open Focus Locker and tap Disable 1000 times first.")
         exit(1)
     }
     print("Uninstall approved. Blocks removed for the next 10 minutes.")

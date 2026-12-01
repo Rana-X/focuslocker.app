@@ -138,8 +138,13 @@ final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable
         return true
     }
 
-    /// Runs a command on the queue, re-applies, and replies with fresh status.
-    func perform(_ action: @escaping @Sendable (EnforcerService) throws -> Void, reply: @escaping @Sendable (Data?, String?) -> Void) {
+    /// Runs a command on the queue, re-applies (unless `reconcileAfter` is false), and replies with fresh status.
+    /// Taps skip the re-apply: they never change what is blocked, and there can be 1000 of them.
+    func perform(
+        reconcileAfter: Bool = true,
+        _ action: @escaping @Sendable (EnforcerService) throws -> Void,
+        reply: @escaping @Sendable (Data?, String?) -> Void
+    ) {
         queue.async { [self] in
             var errorMessage: String?
             do {
@@ -147,7 +152,9 @@ final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable
             } catch {
                 errorMessage = error.localizedDescription
             }
-            reconcile(reason: "command")
+            if reconcileAfter {
+                reconcile(reason: "command")
+            }
             let data = try? JSONCoding.encoder.encode(service.status())
             reply(data, errorMessage)
         }
@@ -169,12 +176,8 @@ final class EnforcerXPCHandler: NSObject, EnforcerXPCProtocol {
         daemon.perform({ try $0.addDomains(domains) }, reply: reply)
     }
 
-    func removeDomain(_ domain: String, passcode: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
-        daemon.perform({ try $0.removeDomain(domain, passcode: passcode) }, reply: reply)
-    }
-
-    func setPasscode(_ newPasscode: String, currentPasscode: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
-        daemon.perform({ try $0.setPasscode(newPasscode, currentPasscode: currentPasscode) }, reply: reply)
+    func removeDomain(_ domain: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.removeDomain(domain) }, reply: reply)
     }
 
     func requestUnlock(reply: @escaping @Sendable (Data?, String?) -> Void) {
@@ -185,16 +188,24 @@ final class EnforcerXPCHandler: NSObject, EnforcerXPCProtocol {
         daemon.perform({ try $0.cancelUnlock() }, reply: reply)
     }
 
-    func pause(minutes: Int, passcode: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
-        daemon.perform({ try $0.pause(minutes: minutes, passcode: passcode) }, reply: reply)
+    func pause(minutes: Int, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.pause(minutes: minutes) }, reply: reply)
     }
 
     func resume(reply: @escaping @Sendable (Data?, String?) -> Void) {
         daemon.perform({ try $0.resume() }, reply: reply)
     }
 
-    func authorizeUninstall(passcode: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
-        daemon.perform({ try $0.authorizeUninstall(passcode: passcode) }, reply: reply)
+    func authorizeUninstall(reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform({ try $0.authorizeUninstall() }, reply: reply)
+    }
+
+    func startTapChallenge(reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform(reconcileAfter: false, { $0.startTapChallenge() }, reply: reply)
+    }
+
+    func tap(nonce: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        daemon.perform(reconcileAfter: false, { $0.tap(nonce: nonce) }, reply: reply)
     }
 }
 

@@ -19,6 +19,10 @@ final class SiteBlockerModel: ObservableObject {
     @Published var messageIsError = false
     @Published var newSiteText = ""
     @Published private(set) var isBusy = false
+    /// Short note under the tap counter ("Too fast", "Too slow. Back to 0.").
+    @Published private(set) var tapNote: String?
+
+    private var tapInFlight = false
 
     private let client: EnforcerClient
     private var pollTimer: Timer?
@@ -28,7 +32,19 @@ final class SiteBlockerModel: ObservableObject {
     }
 
     var domains: [String] { status?.domains ?? [] }
-    var unlockIsOpen: Bool { status?.unlockState == .open }
+    /// 24h timer open or tap window open. The daemon re-checks every action.
+    var unlockIsOpen: Bool { status?.lockedActionsAllowed ?? false }
+    var tap: TapStatus? { status?.tap }
+    /// Installed daemon predates the tap challenge. Install again.
+    var daemonIsOld: Bool { status != nil && status?.tap == nil }
+
+    /// Shell command the user pastes into Terminal to uninstall (needs an open window).
+    var uninstallCommand: String {
+        let script = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Resources/uninstall.sh")
+            .path
+        return "sudo \"\(script)\""
+    }
 
     /// Shell command the user pastes into Terminal to install.
     var installCommand: String {
@@ -68,12 +84,8 @@ final class SiteBlockerModel: ObservableObject {
         }
     }
 
-    func removeSite(_ domain: String, passcode: String) {
-        run(showSuccess: "\(domain) removed.") { await $0.removeDomain(domain, passcode: passcode) }
-    }
-
-    func setPasscode(_ newPasscode: String, currentPasscode: String) {
-        run(showSuccess: "Friend passcode saved.") { await $0.setPasscode(newPasscode, currentPasscode: currentPasscode) }
+    func removeSite(_ domain: String) {
+        run(showSuccess: "\(domain) removed.") { await $0.removeDomain(domain) }
     }
 
     func requestUnlock() {
@@ -81,11 +93,68 @@ final class SiteBlockerModel: ObservableObject {
     }
 
     func cancelUnlock() {
-        run(showSuccess: "Timer stopped. Still locked.") { await $0.cancelUnlock() }
+        run(showSuccess: "Locked.") { await $0.cancelUnlock() }
     }
 
-    func pause(minutes: Int, passcode: String) {
-        run(showSuccess: "Paused for \(minutes) minutes.") { await $0.pause(minutes: minutes, passcode: passcode) }
+    func pause(minutes: Int) {
+        run(showSuccess: "Paused for \(minutes) minutes.") { await $0.pause(minutes: minutes) }
+    }
+
+    // MARK: - Tap challenge
+
+    func startTapping() {
+        tapNote = nil
+        message = nil
+        Task { @MainActor in
+            apply(await client.startTapChallenge(), quiet: true)
+        }
+    }
+
+    /// One click on Disable. Returns true if it was sent (the button should jump).
+    /// One tap at a time: the daemon hands out a new nonce with every reply.
+    func tapDisable() -> Bool {
+        guard !tapInFlight, let nonce = status?.tap?.nonce else { return false }
+        tapInFlight = true
+        let client = self.client
+        Task { @MainActor in
+            let reply = await client.tap(nonce: nonce)
+            tapInFlight = false
+            apply(reply, quiet: true)
+            switch reply.status?.tap?.lastResult {
+            case .tooFast: tapNote = "Too fast. Slow down."
+            case .restarted: tapNote = "Too slow. Back to 0."
+            case .unlocked: tapNote = nil
+            case .counted: if tapNote == "Too fast. Slow down." { tapNote = nil }
+            default: break
+            }
+        }
+        return true
+    }
+
+    /// Quiet status check while the tap screen is open (shows idle resets).
+    func refreshQuietly() {
+        guard !tapInFlight else { return }
+        Task { @MainActor in
+            apply(await client.getStatus(), quiet: true)
+        }
+    }
+
+    func copyUninstallCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(uninstallCommand, forType: .string)
+        show("Copied. Paste it in Terminal now.", isError: false)
+    }
+
+    private func apply(_ reply: EnforcerReply, quiet: Bool) {
+        if let status = reply.status {
+            self.status = status
+            connection = .installed
+        }
+        if let error = reply.error, error.isNotInstalled {
+            connection = .notInstalled
+            status = nil
+            if !quiet { show(error.localizedDescription, isError: true) }
+        }
     }
 
     func resume() {

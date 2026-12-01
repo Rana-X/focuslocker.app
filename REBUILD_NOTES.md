@@ -10,7 +10,7 @@
 | **Who enforces** | A **root daemon** (`com.focuslocker.enforcer`), not the app |
 | **Re-applies** | Every **30 s** + instantly when hosts or policy files change |
 | **Add a site** | Free, instant |
-| **Remove / pause / uninstall** | **Friend passcode** OR **24-hour timer** |
+| **Remove / pause / uninstall** | **Tap Disable 1000 times** (2-min window, 1 action) OR **24-hour timer** |
 | **App locking** | Still works (Apps tab) |
 
 ## Install (you run this, needs your Mac password)
@@ -29,12 +29,15 @@ sudo ./scripts/install.sh
 Then:
 
 1. Open **Focus Locker** → **Websites** tab → should say **Protected**.
-2. **Friend** clicks **Friend: set passcode** and types it. You don't watch.
-3. **Quit and reopen** Chrome / Brave / Edge. Check `chrome://policy` → `URLBlocklist`.
-4. macOS may say **"Background Items Added"**. That is the daemon. Leave it **on**.
-5. Do the **Screen Time** layer below.
+2. **Quit and reopen** Chrome / Brave / Edge. Check `chrome://policy` → `URLBlocklist`.
+3. macOS may say **"Background Items Added"**. That is the daemon. Leave it **on**.
+4. Do the **Screen Time** layer below.
 
-Remove later: `sudo ./scripts/uninstall.sh` (asks the daemon; needs passcode or finished timer).
+**Upgrading** over a running install: same two commands. `install.sh` boots out the old daemon first.
+Old `state.json` with a friend-passcode hash loads fine: list + 24h timer kept, hash dropped on next save.
+
+Remove later: tap Disable 1000 times in the app, then within **2 min** `sudo ./scripts/uninstall.sh`.
+Otherwise it refuses: "Open Focus Locker and tap Disable 1000 times first."
 
 ## Architecture
 
@@ -63,14 +66,24 @@ State: /Library/Application Support/FocusLocker/state.json  (root:wheel 600)
 - Classic daemon binary lives in `/Library/PrivilegedHelperTools`, **independent of the app**.
 - Works with dev signing. No Login Items approval dance.
 
-**Anti-cheat rules live in the daemon** (`EnforcerService.swift`):
-- Passcode: salted **PBKDF2-HMAC-SHA256**, 310k rounds. Only the hash is stored.
-- **5 wrong tries → 30 min lockout** (stored by daemon, survives restart).
-- 24h timer: request → wait **24h** → unlocked for **1h** → locks again. Cancel any time.
+**Anti-cheat rules live in the daemon** (`EnforcerService.swift`, `TapChallenge.swift`):
+
+| Tap Disable 1000 times | Rule |
+|---|---|
+| **Nonce** | Daemon issues a fresh random one per tap. Only the latest works. |
+| **Speed floor** | Taps < **250 ms** apart: ignored, count kept. |
+| **Idle reset** | No valid tap for > **10 s** → count back to **0**. |
+| **Goal** | **1000** valid taps → unlock window opens. |
+| **Window** | **2 min**, **one** action (remove, pause, or uninstall). Then locked. |
+| **Memory only** | Progress + window are not saved. Daemon restart = locked (fails closed). |
+| **Clock** | Uses boot-continuous time. Changing the system clock doesn't help. |
+| **UI** | Button jumps to a random spot each tap. No keyboard shortcut (holding Return does nothing). |
+
+- 24h timer: request → wait **24h** → unlocked for **1h** (any number of actions) → locks again. Cancel any time.
 - Timer uses **boot-continuous time** too, so moving the clock forward doesn't help.
+- "Lock now" closes both windows. Always free.
 - Missing / corrupt state → **default list** (fails closed).
-- Changing the passcode needs the old one (or open timer). First set is free.
-- Pause: max **2 hours**, needs passcode/timer. Ends early for free.
+- Pause: max **2 hours**, needs an open window. Ends early for free.
 - XPC: daemon only accepts clients signed by **team PN9G8W86X6** as `com.focuslocker.app` / `.enforcer`.
 - Killing the daemon does **not** unblock: hosts block + policies stay on disk.
 
@@ -91,12 +104,13 @@ State: /Library/Application Support/FocusLocker/state.json  (root:wheel 600)
 
 ## Known bypasses left (ranked)
 
-1. **Admin account** — `sudo launchctl bootout` + edit hosts, or toggle the item off in Login Items. **Fix: make your daily account Standard; friend holds the admin password.**
-2. **Safari + googlevideo wildcard / embedded players** — hosts has no wildcards. **Fix: Screen Time web filter.**
-3. **iCloud Private Relay / VPN / proxy / Tor** — proxies resolve names remotely, skipping hosts. Chrome-family still blocked by `URLBlocklist`. Safari isn't. **Fix: Screen Time; turn off Private Relay; a friend-held admin stops new VPN installs.**
-4. **YouTube mirrors** (Invidious, Piped, yewtu.be, etc.) — not on the default list. Add them as you find them (adding is free).
-5. **Other devices** (phone, iPad, TV) — out of scope.
-6. **Booting another OS / Recovery** — admin-level. Out of scope.
+1. **Admin account** — `sudo launchctl bootout` + edit hosts, or toggle the item off in Login Items. **Fix: make your daily account Standard; someone else holds the admin password.**
+2. **Auto-clicker** — a mouse-macro tool can do the 1000 taps (~4+ min at the 250 ms floor). Friction, not a lock.
+3. **Safari + googlevideo wildcard / embedded players** — hosts has no wildcards. **Fix: Screen Time web filter.**
+4. **iCloud Private Relay / VPN / proxy / Tor** — proxies resolve names remotely, skipping hosts. Chrome-family still blocked by `URLBlocklist`. Safari isn't. **Fix: Screen Time; turn off Private Relay; a friend-held admin stops new VPN installs.**
+5. **YouTube mirrors** (Invidious, Piped, yewtu.be, etc.) — not on the default list. Add them as you find them (adding is free).
+6. **Other devices** (phone, iPad, TV) — out of scope.
+7. **Booting another OS / Recovery** — admin-level. Out of scope.
 
 ## Recommended manual layer (do this — 5 minutes, needs your friend)
 
@@ -117,4 +131,4 @@ State: /Library/Application Support/FocusLocker/state.json  (root:wheel 600)
 
 `xcodebuild test -project FocusLocker.xcodeproj -scheme FocusLocker -destination 'platform=macOS' -derivedDataPath .build/xcode`
 
-Covers: hosts block (idempotent, keeps other lines, repairs damage), domain normalization (scheme/path/port/www, junk rejected), PBKDF2 (RFC vector, salting), 24h timer (clock-change proof), passcode lockout, pause, uninstall gate, policy merge/teardown. **All in temp folders — never real `/etc/hosts` or `/Library`.**
+**48 tests.** Covers: hosts block (idempotent, keeps other lines, repairs damage), domain normalization (scheme/path/port/www, junk rejected), tap challenge (counting, 250 ms floor, 10 s reset, wrong/old nonce, window at 1000, 2-min expiry, one action), 24h timer (clock-change proof), pause, uninstall gate, old-state migration, policy merge/teardown. **All in temp folders — never real `/etc/hosts` or `/Library`.**

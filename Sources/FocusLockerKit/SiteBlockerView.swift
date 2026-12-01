@@ -6,7 +6,7 @@ struct SiteBlockerView: View {
     @ObservedObject var model: SiteBlockerModel
 
     @State private var pendingAction: LockedAction?
-    @State private var showingPasscodeSheet = false
+    @State private var showingTapChallenge = false
 
     var body: some View {
         ScrollView {
@@ -21,15 +21,18 @@ struct SiteBlockerView: View {
                 }
 
                 if model.connection == .installed, let status = model.status {
+                    if model.daemonIsOld {
+                        OldDaemonCard(model: model)
+                    }
                     AddSiteCard(model: model)
+                    UnlockCard(status: status, model: model) { showingTapChallenge = true }
                     SiteListCard(domains: status.domains, unlockOpen: model.unlockIsOpen) { domain in
                         pendingAction = .remove(domain)
                     }
-                    UnlockTimerCard(status: status, model: model)
-                    FriendPasscodeCard(status: status) { showingPasscodeSheet = true }
-                    PauseCard(status: status, model: model) { minutes in
+                    PauseCard(status: status) { minutes in
                         pendingAction = .pause(minutes)
                     }
+                    UnlockTimerCard(status: status, model: model)
                 }
             }
             .padding(24)
@@ -37,32 +40,24 @@ struct SiteBlockerView: View {
         .onAppear { model.startPolling() }
         .onDisappear { model.stopPolling() }
         .sheet(item: $pendingAction) { action in
-            LockedActionSheet(
-                action: action,
-                unlockOpen: model.unlockIsOpen,
-                passcodeSet: model.status?.passcodeSet ?? false
-            ) { passcode in
+            LockedActionSheet(action: action, unlockOpen: model.unlockIsOpen) {
                 switch action {
                 case let .remove(domain):
-                    model.removeSite(domain, passcode: passcode)
+                    model.removeSite(domain)
                 case let .pause(minutes):
-                    model.pause(minutes: minutes, passcode: passcode)
+                    model.pause(minutes: minutes)
                 }
                 pendingAction = nil
+            } onStartTapping: {
+                pendingAction = nil
+                // Let the first sheet close before opening the next.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showingTapChallenge = true }
             } onCancel: {
                 pendingAction = nil
             }
         }
-        .sheet(isPresented: $showingPasscodeSheet) {
-            SetPasscodeSheet(
-                hasPasscode: model.status?.passcodeSet ?? false,
-                unlockOpen: model.unlockIsOpen
-            ) { newPasscode, currentPasscode in
-                model.setPasscode(newPasscode, currentPasscode: currentPasscode)
-                showingPasscodeSheet = false
-            } onCancel: {
-                showingPasscodeSheet = false
-            }
+        .sheet(isPresented: $showingTapChallenge) {
+            TapChallengeSheet(model: model) { showingTapChallenge = false }
         }
     }
 }
@@ -225,16 +220,69 @@ private struct SiteListCard: View {
     }
 }
 
+private struct OldDaemonCard: View {
+    @ObservedObject var model: SiteBlockerModel
+
+    var body: some View {
+        Card {
+            Text("Update needed").font(.title2.weight(.bold)).foregroundStyle(.orange)
+            Text("Protection is an old version. Run the install again.").font(.title3)
+            Text(model.installCommand)
+                .font(.system(.body, design: .monospaced))
+                .textSelection(.enabled)
+            Button("Copy command") { model.copyInstallCommand() }
+                .controlSize(.large)
+        }
+    }
+}
+
+/// Main way to unlock: tap Disable 1000 times.
+private struct UnlockCard: View {
+    let status: EnforcerStatus
+    @ObservedObject var model: SiteBlockerModel
+    let onStartTapping: () -> Void
+
+    var body: some View {
+        Card {
+            if let closesAt = status.tap?.windowClosesAt {
+                Label("Unlocked", systemImage: "lock.open.fill")
+                    .font(.largeTitle.weight(.bold))
+                    .foregroundStyle(.orange)
+                Text("One action. Remove a site, pause, or uninstall.")
+                    .font(.title3.weight(.semibold))
+                HStack(spacing: 6) {
+                    Text("Locks in").font(.title3)
+                    Text(closesAt, style: .timer).font(.title3.monospacedDigit().weight(.bold))
+                }
+                Text("Uninstall: copy, paste in Terminal.").font(.title3)
+                HStack(spacing: 10) {
+                    Button("Copy uninstall command") { model.copyUninstallCommand() }
+                    Button("Lock now") { model.cancelUnlock() }
+                        .buttonStyle(.borderedProminent)
+                }
+                .controlSize(.large)
+            } else {
+                Text("Disable").font(.title2.weight(.bold))
+                Text("To remove a site or pause: tap Disable 1000 times.")
+                    .font(.title3)
+                Button("Start tapping", action: onStartTapping)
+                    .controlSize(.large)
+                    .disabled(status.tap == nil)
+            }
+        }
+    }
+}
+
 private struct UnlockTimerCard: View {
     let status: EnforcerStatus
     @ObservedObject var model: SiteBlockerModel
 
     var body: some View {
         Card {
-            Text("24-hour unlock").font(.title2.weight(.bold))
+            Text("Or: 24-hour timer").font(.title2.weight(.bold))
             switch status.unlockState {
             case .none:
-                Text("Want to remove a site? Start the timer. Wait 24 hours.")
+                Text("Start it. Wait 24 hours. Then 1 hour unlocked.")
                     .font(.title3)
                 Button("Start 24-hour timer") { model.requestUnlock() }
                     .controlSize(.large)
@@ -263,44 +311,14 @@ private struct UnlockTimerCard: View {
     }
 }
 
-private struct FriendPasscodeCard: View {
-    let status: EnforcerStatus
-    let onSet: () -> Void
-
-    var body: some View {
-        Card {
-            Text("Friend passcode").font(.title2.weight(.bold))
-            if status.passcodeSet {
-                Label("Set. Only your friend knows it.", systemImage: "checkmark.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.green)
-                Button("Change passcode", action: onSet)
-                    .controlSize(.large)
-            } else {
-                Text("Not set. Hand the Mac to a friend. They type it. Don't watch.")
-                    .font(.title3)
-                Button("Friend: set passcode", action: onSet)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-            }
-            if let lockedUntil = status.passcodeLockedUntil {
-                Text("Too many wrong tries. Wait until \(lockedUntil.formatted(date: .omitted, time: .shortened)).")
-                    .font(.title3)
-                    .foregroundStyle(.red)
-            }
-        }
-    }
-}
-
 private struct PauseCard: View {
     let status: EnforcerStatus
-    @ObservedObject var model: SiteBlockerModel
     let onPause: (Int) -> Void
 
     var body: some View {
         Card {
             Text("Pause").font(.title2.weight(.bold))
-            Text("Needs the friend passcode or the 24-hour timer.")
+            Text("Needs 1000 taps first.")
                 .font(.title3)
                 .foregroundStyle(.secondary)
             HStack(spacing: 10) {
@@ -318,39 +336,28 @@ private struct PauseCard: View {
 private struct LockedActionSheet: View {
     let action: LockedAction
     let unlockOpen: Bool
-    let passcodeSet: Bool
-    let onConfirm: (String) -> Void
+    let onConfirm: () -> Void
+    let onStartTapping: () -> Void
     let onCancel: () -> Void
-
-    @State private var passcode = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(action.title).font(.title.weight(.bold))
             if unlockOpen {
-                Text("The 24-hour timer is done. No passcode needed.")
-                    .font(.title3)
-            } else if passcodeSet {
-                Text("Friend types the passcode.").font(.title3)
-                SecureField("Friend passcode", text: $passcode)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.title3)
-                    .onSubmit { onConfirm(passcode) }
-                Text("No friend nearby? Cancel. Start the 24-hour timer.")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
+                Text("Unlocked. This uses it up.").font(.title3)
             } else {
-                Text("Locked. No friend passcode is set.").font(.title3)
-                Text("Start the 24-hour timer first.").font(.title3)
+                Text("Locked.").font(.title3.weight(.semibold))
+                Text("Tap Disable 1000 times first.").font(.title3)
             }
             HStack {
                 Button("Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                if unlockOpen || passcodeSet {
-                    Button("Confirm") { onConfirm(passcode) }
+                if unlockOpen {
+                    Button("Yes, do it", action: onConfirm)
                         .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Start tapping", action: onStartTapping)
                 }
             }
             .controlSize(.large)
@@ -360,55 +367,91 @@ private struct LockedActionSheet: View {
     }
 }
 
-private struct SetPasscodeSheet: View {
-    let hasPasscode: Bool
-    let unlockOpen: Bool
-    let onSave: (String, String) -> Void
-    let onCancel: () -> Void
+/// Big area. One big Disable button that jumps after every tap.
+/// No keyboard shortcut: holding Return must not count.
+private struct TapChallengeSheet: View {
+    @ObservedObject var model: SiteBlockerModel
+    let onClose: () -> Void
 
-    @State private var current = ""
-    @State private var newPasscode = ""
-    @State private var confirm = ""
+    private static let buttonSize = CGSize(width: 200, height: 80)
 
-    private var mismatch: Bool { !confirm.isEmpty && confirm != newPasscode }
-    private var canSave: Bool {
-        newPasscode.count >= PasscodeHasher.minimumLength && newPasscode == confirm
-            && (!hasPasscode || unlockOpen || !current.isEmpty)
-    }
+    /// Button center as a fraction of the play area (0...1).
+    @State private var spot = CGPoint(x: 0.5, y: 0.5)
+    private let ticker = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(hasPasscode ? "Change passcode" : "Friend: set passcode")
-                .font(.title.weight(.bold))
-            Text("Friend only. Use \(PasscodeHasher.minimumLength)+ characters. Don't tell.")
-                .font(.title3)
-
-            if hasPasscode && !unlockOpen {
-                SecureField("Current passcode", text: $current)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.title3)
-            }
-            SecureField("New passcode", text: $newPasscode)
-                .textFieldStyle(.roundedBorder)
-                .font(.title3)
-            SecureField("Type it again", text: $confirm)
-                .textFieldStyle(.roundedBorder)
-                .font(.title3)
-            if mismatch {
-                Text("They don't match.").foregroundStyle(.red).font(.title3)
-            }
+        VStack(spacing: 12) {
             HStack {
-                Button("Cancel", action: onCancel)
-                    .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Save") { onSave(newPasscode, current) }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canSave)
+                Button("Quit", action: onClose)
+                    .keyboardShortcut(.cancelAction)
+                    .controlSize(.large)
             }
-            .controlSize(.large)
+
+            if let tap = model.tap, let closesAt = tap.windowClosesAt {
+                Spacer()
+                Label("Unlocked", systemImage: "lock.open.fill")
+                    .font(.system(size: 56, weight: .heavy))
+                    .foregroundStyle(.orange)
+                Text("2 minutes. One action.")
+                    .font(.title.weight(.semibold))
+                Text("Remove a site, pause, or uninstall.")
+                    .font(.title2)
+                HStack(spacing: 6) {
+                    Text("Locks in").font(.title2)
+                    Text(closesAt, style: .timer).font(.title2.monospacedDigit().weight(.bold))
+                }
+                Button("Done", action: onClose)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                Spacer()
+            } else {
+                Text("\(model.tap?.count ?? 0) / \(model.tap?.required ?? 1000)")
+                    .font(.system(size: 72, weight: .heavy).monospacedDigit())
+                Text("Urge passes. Keep tapping or quit.")
+                    .font(.title2.weight(.semibold))
+                Text(model.tapNote ?? " ")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.red)
+
+                GeometryReader { geometry in
+                    let area = geometry.size
+                    let half = CGSize(width: Self.buttonSize.width / 2, height: Self.buttonSize.height / 2)
+                    let usable = CGSize(width: max(area.width - Self.buttonSize.width, 0),
+                                        height: max(area.height - Self.buttonSize.height, 0))
+                    Text("Disable")
+                        .font(.system(size: 34, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: Self.buttonSize.width, height: Self.buttonSize.height)
+                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.red))
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if model.tapDisable() { jump() }
+                        }
+                        .position(x: half.width + spot.x * usable.width,
+                                  y: half.height + spot.y * usable.height)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityLabel("Disable")
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+            }
         }
         .padding(24)
-        .frame(width: 440)
+        .frame(minWidth: 900, minHeight: 680)
+        .onAppear { model.startTapping() }
+        .onReceive(ticker) { _ in model.refreshQuietly() }
+    }
+
+    /// New random spot, far enough away that the mouse has to move.
+    private func jump() {
+        var next = spot
+        for _ in 0..<20 {
+            next = CGPoint(x: CGFloat.random(in: 0...1), y: CGFloat.random(in: 0...1))
+            if hypot(next.x - spot.x, next.y - spot.y) > 0.35 { break }
+        }
+        spot = next
     }
 }

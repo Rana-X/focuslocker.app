@@ -42,12 +42,8 @@ final class EnforcerClient: @unchecked Sendable {
         await call { $0.addDomains(domains, reply: $1) }
     }
 
-    func removeDomain(_ domain: String, passcode: String) async -> EnforcerReply {
-        await call { $0.removeDomain(domain, passcode: passcode, reply: $1) }
-    }
-
-    func setPasscode(_ newPasscode: String, currentPasscode: String) async -> EnforcerReply {
-        await call { $0.setPasscode(newPasscode, currentPasscode: currentPasscode, reply: $1) }
+    func removeDomain(_ domain: String) async -> EnforcerReply {
+        await call { $0.removeDomain(domain, reply: $1) }
     }
 
     func requestUnlock() async -> EnforcerReply {
@@ -58,12 +54,20 @@ final class EnforcerClient: @unchecked Sendable {
         await call { $0.cancelUnlock(reply: $1) }
     }
 
-    func pause(minutes: Int, passcode: String) async -> EnforcerReply {
-        await call { $0.pause(minutes: minutes, passcode: passcode, reply: $1) }
+    func pause(minutes: Int) async -> EnforcerReply {
+        await call { $0.pause(minutes: minutes, reply: $1) }
     }
 
     func resume() async -> EnforcerReply {
         await call { $0.resume(reply: $1) }
+    }
+
+    func startTapChallenge() async -> EnforcerReply {
+        await call { $0.startTapChallenge(reply: $1) }
+    }
+
+    func tap(nonce: String) async -> EnforcerReply {
+        await call { $0.tap(nonce: nonce, reply: $1) }
     }
 
     private func call(_ body: @escaping @Sendable (EnforcerXPCProtocol, @escaping @Sendable (Data?, String?) -> Void) -> Void) async -> EnforcerReply {

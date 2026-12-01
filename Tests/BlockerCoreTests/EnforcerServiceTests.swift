@@ -36,8 +36,18 @@ final class EnforcerServiceTests: TempDirTestCase {
         EnforcerService(
             store: EnforcerStateStore(url: paths.stateURL),
             clock: clock,
-            hasher: PasscodeHasher(iterations: 1_000)
+            nonces: CountingNonces()
         )
+    }
+
+    /// Taps Disable 1000 times at a legal pace through the service.
+    private func tapThousandTimes(_ service: EnforcerService) {
+        var nonce = service.startTapChallenge()
+        for _ in 0..<1000 {
+            clock.advance(0.3)
+            service.tap(nonce: nonce)
+            nonce = service.status().tap?.nonce ?? ""
+        }
     }
 
     override func setUpWithError() throws {
@@ -60,65 +70,124 @@ final class EnforcerServiceTests: TempDirTestCase {
         XCTAssertThrowsError(try service.addDomains(["not a site"]))
     }
 
-    func testRemovingIsLockedWithoutPasscodeOrCooldown() throws {
+    func testRemovingIsLocked() throws {
         let service = makeService()
-        XCTAssertThrowsError(try service.removeDomain("youtube.com", passcode: nil)) { error in
+        XCTAssertThrowsError(try service.removeDomain("youtube.com")) { error in
             XCTAssertEqual(error as? EnforcerError, .locked)
-        }
-        XCTAssertThrowsError(try service.removeDomain("youtube.com", passcode: "anything")) { error in
-            XCTAssertEqual(error as? EnforcerError, .noPasscodeSet)
         }
         XCTAssertTrue(service.state.domains.contains("youtube.com"))
     }
 
-    func testFriendPasscodeUnlocksRemoval() throws {
+    func testThousandTapsAllowOneRemoval() throws {
         let service = makeService()
-        try service.setPasscode("friend-1234", currentPasscode: nil)
-        XCTAssertThrowsError(try service.removeDomain("youtube.com", passcode: "wrong"))
-        try service.removeDomain("youtube.com", passcode: "friend-1234")
+        tapThousandTimes(service)
+        let status = service.status()
+        XCTAssertTrue(status.lockedActionsAllowed)
+        XCTAssertNotNil(status.tap?.windowClosesAt)
+
+        try service.removeDomain("youtube.com")
         XCTAssertFalse(service.state.domains.contains("youtube.com"))
+        XCTAssertThrowsError(try service.removeDomain("ytimg.com"), "window closes after one action") { error in
+            XCTAssertEqual(error as? EnforcerError, .locked)
+        }
+        XCTAssertFalse(service.status().lockedActionsAllowed)
     }
 
-    func testChangingPasscodeNeedsOldOne() throws {
+    func testTapWindowExpiresAfterTwoMinutes() throws {
         let service = makeService()
-        try service.setPasscode("friend-1234", currentPasscode: nil)
-        XCTAssertThrowsError(try service.setPasscode("mine-0000", currentPasscode: nil))
-        XCTAssertThrowsError(try service.setPasscode("mine-0000", currentPasscode: "guess"))
-        try service.setPasscode("friend-5678", currentPasscode: "friend-1234")
-        try service.removeDomain("ytimg.com", passcode: "friend-5678")
+        tapThousandTimes(service)
+        clock.advance(121)
+        XCTAssertFalse(service.status().lockedActionsAllowed)
+        XCTAssertThrowsError(try service.pause(minutes: 15))
+    }
+
+    func testNotBlockedDoesNotUseUpWindow() throws {
+        let service = makeService()
+        tapThousandTimes(service)
+        XCTAssertThrowsError(try service.removeDomain("example.org"))
+        XCTAssertThrowsError(try service.pause(minutes: 999))
+        try service.removeDomain("youtube.com")
+    }
+
+    func testLockNowClosesTapWindow() throws {
+        let service = makeService()
+        tapThousandTimes(service)
+        try service.cancelUnlock()
+        XCTAssertThrowsError(try service.removeDomain("youtube.com"))
+    }
+
+    func testTapProgressIsNotPersisted() throws {
+        let service = makeService()
+        tapThousandTimes(service)
+        let restarted = makeService()
+        XCTAssertFalse(restarted.status().lockedActionsAllowed, "daemon restart closes the window")
+        XCTAssertThrowsError(try restarted.removeDomain("youtube.com"))
+    }
+
+    func testOldStateWithPasscodeHashMigrates() throws {
+        // Version 1 state written by the friend-passcode daemon.
+        let legacy = """
+        {
+          "domains" : ["youtube.com", "reddit.com"],
+          "failedPasscodeAttempts" : 2,
+          "passcode" : { "hash" : "AAAA", "iterations" : 310000, "salt" : "BBBB" },
+          "passcodeLockedUntil" : "2027-01-01T00:00:00Z",
+          "unlockRequest" : {
+            "bootSessionID" : "boot-1",
+            "requestedAt" : "2027-01-01T00:00:00Z",
+            "requestedContinuousSeconds" : 5
+          },
+          "version" : 1
+        }
+        """
+        try FileManager.default.createDirectory(at: paths.stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(legacy.utf8).write(to: paths.stateURL)
+
+        let service = makeService()
+        XCTAssertEqual(service.state.domains, ["youtube.com", "reddit.com"], "custom list kept, not reset to defaults")
+        XCTAssertNotNil(service.state.unlockRequest, "24h timer kept")
+        XCTAssertEqual(service.state.version, EnforcerState.currentVersion)
+
+        let saved = try String(contentsOf: paths.stateURL, encoding: .utf8)
+        XCTAssertFalse(saved.contains("passcode"), "old hash dropped on save")
+        XCTAssertThrowsError(try service.removeDomain("reddit.com"))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: paths.stateURL.deletingLastPathComponent().path)
+            .allSatisfy { !$0.contains("corrupt") }, "not treated as corrupt")
     }
 
     func testCooldownUnlocksAfter24HoursAndCanBeCancelled() throws {
         let service = makeService()
         try service.requestUnlock()
         clock.advance(23 * 3600)
-        XCTAssertThrowsError(try service.removeDomain("youtube.com", passcode: nil))
+        XCTAssertThrowsError(try service.removeDomain("youtube.com"))
 
         try service.cancelUnlock()
         clock.advance(2 * 3600)
-        XCTAssertThrowsError(try service.removeDomain("youtube.com", passcode: nil), "cancel resets the timer")
+        XCTAssertThrowsError(try service.removeDomain("youtube.com"), "cancel resets the timer")
 
         try service.requestUnlock()
         clock.advance(24 * 3600)
-        try service.removeDomain("youtube.com", passcode: nil)
+        try service.removeDomain("youtube.com")
         XCTAssertFalse(service.state.domains.contains("youtube.com"))
+        try service.removeDomain("ytimg.com") // 24h window allows more than one action
+        _ = try service.addDomains(["ytimg.com"])
 
         clock.advance(2 * 3600) // window closed
-        XCTAssertThrowsError(try service.removeDomain("ytimg.com", passcode: nil))
+        XCTAssertThrowsError(try service.removeDomain("ytimg.com"))
         XCTAssertNil(service.state.unlockRequest, "expired request is cleared")
     }
 
     func testStateSurvivesRestart() throws {
         let service = makeService()
-        try service.setPasscode("friend-1234", currentPasscode: nil)
         try service.requestUnlock()
         _ = try service.addDomains(["reddit.com"])
 
         let restarted = makeService()
         XCTAssertTrue(restarted.state.domains.contains("reddit.com"))
         XCTAssertNotNil(restarted.state.unlockRequest)
-        XCTAssertThrowsError(try restarted.removeDomain("reddit.com", passcode: "nope"))
-        try restarted.removeDomain("reddit.com", passcode: "friend-1234")
+        XCTAssertThrowsError(try restarted.removeDomain("reddit.com"))
+        clock.advance(24 * 3600)
+        try restarted.removeDomain("reddit.com")
     }
 
     func testCorruptStateFailsClosedToDefaults() throws {
@@ -128,27 +197,12 @@ final class EnforcerServiceTests: TempDirTestCase {
         XCTAssertEqual(service.state.domains, DefaultBlocklist.domains)
     }
 
-    func testTooManyWrongPasscodesLocksOut() throws {
+    func testPauseNeedsUnlockAndExpires() throws {
         let service = makeService()
-        try service.setPasscode("friend-1234", currentPasscode: nil)
-        for _ in 0..<(EnforcerService.maximumPasscodeAttempts - 1) {
-            XCTAssertThrowsError(try service.removeDomain("youtube.com", passcode: "bad"))
-        }
-        XCTAssertThrowsError(try service.removeDomain("youtube.com", passcode: "bad")) { error in
-            guard case .tooManyAttempts = error as? EnforcerError else { return XCTFail("expected lockout, got \(error)") }
-        }
-        // Even the right passcode is refused during lockout.
-        XCTAssertThrowsError(try service.removeDomain("youtube.com", passcode: "friend-1234"))
-        clock.advance(EnforcerService.passcodeLockout + 1)
-        try service.removeDomain("youtube.com", passcode: "friend-1234")
-    }
-
-    func testPauseNeedsPasscodeAndExpires() throws {
-        let service = makeService()
-        XCTAssertThrowsError(try service.pause(minutes: 15, passcode: nil))
-        try service.setPasscode("friend-1234", currentPasscode: nil)
-        XCTAssertThrowsError(try service.pause(minutes: 999, passcode: "friend-1234"))
-        try service.pause(minutes: 15, passcode: "friend-1234")
+        XCTAssertThrowsError(try service.pause(minutes: 15))
+        tapThousandTimes(service)
+        XCTAssertThrowsError(try service.pause(minutes: 999))
+        try service.pause(minutes: 15)
         XCTAssertFalse(service.enforcementActive)
         clock.advance(15 * 60 + 1)
         service.refresh()
@@ -156,18 +210,24 @@ final class EnforcerServiceTests: TempDirTestCase {
         XCTAssertNil(service.state.pausedUntil)
     }
 
-    func testUninstallNeedsPasscodeOrCooldown() throws {
+    func testUninstallNeedsTapsOrCooldown() throws {
         let service = makeService()
-        XCTAssertThrowsError(try service.authorizeUninstall(passcode: nil))
+        XCTAssertThrowsError(try service.authorizeUninstall())
         XCTAssertTrue(service.enforcementActive)
-        try service.requestUnlock()
-        clock.advance(24 * 3600 + 1)
-        try service.authorizeUninstall(passcode: nil)
+
+        tapThousandTimes(service)
+        try service.authorizeUninstall()
         XCTAssertFalse(service.enforcementActive)
         XCTAssertTrue(service.uninstallInProgress)
         clock.advance(EnforcerService.uninstallGrace + 1)
         service.refresh()
         XCTAssertTrue(service.enforcementActive, "unfinished uninstall turns blocking back on")
+        XCTAssertThrowsError(try service.authorizeUninstall(), "tap window was used up")
+
+        try service.requestUnlock()
+        clock.advance(24 * 3600 + 1)
+        try service.authorizeUninstall()
+        XCTAssertTrue(service.uninstallInProgress)
     }
 }
 

@@ -1,34 +1,30 @@
 import Foundation
 
 /// Everything the root daemon remembers. Lives in a root-only file.
+///
+/// Version 1 also stored a friend passcode hash (`passcode`, `failedPasscodeAttempts`,
+/// `passcodeLockedUntil`). Those keys are ignored on load and dropped on the next save.
 public struct EnforcerState: Codable, Equatable, Sendable {
+    public static let currentVersion = 2
+
     public var version: Int
     public var domains: [String]
-    public var passcode: PasscodeRecord?
     public var unlockRequest: UnlockRequest?
     public var pausedUntil: Date?
     public var uninstallAuthorizedUntil: Date?
-    public var failedPasscodeAttempts: Int
-    public var passcodeLockedUntil: Date?
 
     public init(
-        version: Int = 1,
+        version: Int = EnforcerState.currentVersion,
         domains: [String],
-        passcode: PasscodeRecord? = nil,
         unlockRequest: UnlockRequest? = nil,
         pausedUntil: Date? = nil,
-        uninstallAuthorizedUntil: Date? = nil,
-        failedPasscodeAttempts: Int = 0,
-        passcodeLockedUntil: Date? = nil
+        uninstallAuthorizedUntil: Date? = nil
     ) {
         self.version = version
         self.domains = domains
-        self.passcode = passcode
         self.unlockRequest = unlockRequest
         self.pausedUntil = pausedUntil
         self.uninstallAuthorizedUntil = uninstallAuthorizedUntil
-        self.failedPasscodeAttempts = failedPasscodeAttempts
-        self.passcodeLockedUntil = passcodeLockedUntil
     }
 
     public static func initial() -> EnforcerState {
@@ -54,6 +50,7 @@ public final class EnforcerStateStore: @unchecked Sendable {
         do {
             var state = try JSONCoding.decoder.decode(EnforcerState.self, from: data)
             state.domains = DomainNormalizer.normalizeList(state.domains).valid
+            state.version = EnforcerState.currentVersion
             return state
         } catch {
             let backup = url.deletingLastPathComponent()

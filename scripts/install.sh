@@ -6,7 +6,8 @@
 #   sudo /Applications/FocusLocker.app/Contents/Resources/install.sh
 #
 # Builds nothing. Copies the already-built app to /Applications, installs the
-# enforcer daemon, and starts it. Safe to run again (keeps your list + passcode).
+# enforcer daemon, and starts it. Safe to run again over a running install:
+# keeps your list and 24h timer. An old friend-passcode hash is ignored and dropped.
 
 set -euo pipefail
 
@@ -55,7 +56,11 @@ chmod -R go-w "$APP_DEST"
 if launchctl print "system/$LABEL" >/dev/null 2>&1; then
   say "Stopping old protection"
   launchctl bootout "system/$LABEL" 2>/dev/null || true
-  sleep 1
+  # Wait until launchd has really let go, or bootstrap below fails with "already loaded".
+  for _ in {1..20}; do
+    launchctl print "system/$LABEL" >/dev/null 2>&1 || break
+    sleep 0.5
+  done
 fi
 
 # 3. Daemon binary, root-owned, outside the app (trashing the app does not stop it).
@@ -74,7 +79,10 @@ plutil -lint "$PLIST_DEST" >/dev/null || fail "Generated plist is invalid."
 # 5. Start it.
 say "Starting protection"
 launchctl enable "system/$LABEL" 2>/dev/null || true
-launchctl bootstrap system "$PLIST_DEST"
+if ! launchctl bootstrap system "$PLIST_DEST" 2>/dev/null; then
+  # Still loaded (bootout was slow): restart it so the new binary runs.
+  launchctl print "system/$LABEL" >/dev/null 2>&1 || fail "Could not start protection (launchctl bootstrap failed)."
+fi
 launchctl kickstart -k "system/$LABEL" 2>/dev/null || true
 
 # 6. Verify.
@@ -97,8 +105,8 @@ cat <<'EOF'
 
 Done. Next:
   1. Open Focus Locker (in /Applications). Website tab should say "Protected".
-  2. Hand the Mac to a friend. They click "Friend: set passcode".
-  3. Quit and reopen Chrome / Brave / Edge. Check chrome://policy -> URLBlocklist.
-  4. macOS may show "Background Items Added". That is this. Leave it ON.
-  5. Do the Screen Time step in REBUILD_NOTES.md (covers Safari gaps).
+  2. Quit and reopen Chrome / Brave / Edge. Check chrome://policy -> URLBlocklist.
+  3. macOS may show "Background Items Added". That is this. Leave it ON.
+  4. Do the Screen Time step in REBUILD_NOTES.md (covers Safari gaps).
+  To remove a site, pause, or uninstall: tap Disable 1000 times in the app.
 EOF
