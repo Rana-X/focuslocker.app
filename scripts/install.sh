@@ -108,5 +108,5 @@ Done. Next:
   2. Quit and reopen Chrome / Brave / Edge. Check chrome://policy -> URLBlocklist.
   3. macOS may show "Background Items Added". That is this. Leave it ON.
   4. Do the Screen Time step in REBUILD_NOTES.md (covers Safari gaps).
-  To remove a site, pause, or uninstall: tap Disable 1000 times in the app.
+  To remove a site, pause, or uninstall: tap 1000 times in the app.
 EOF

@@ -77,7 +77,7 @@ case "--authorize-uninstall":
             printError(error)
             exit(2)
         }
-        printError("Open Focus Locker and tap Disable 1000 times first.")
+        printError("Open Focus Locker and tap 1000 times first.")
         exit(1)
     }
     print("Uninstall approved. Blocks removed for the next 10 minutes.")

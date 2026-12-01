@@ -14,7 +14,7 @@ public enum EnforcerError: Error, Equatable, LocalizedError {
         case let .notBlocked(domain):
             return "\(domain) is not on the list."
         case .locked:
-            return "Locked. Tap Disable 1000 times first."
+            return "Locked. Tap 1000 times first."
         case .invalidPauseLength:
             return "Pause must be 1 to \(EnforcerService.maximumPauseMinutes) minutes."
         case let .saveFailed(message):

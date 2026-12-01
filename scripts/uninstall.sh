@@ -3,7 +3,7 @@
 #
 #   sudo ./scripts/uninstall.sh
 #
-# Needs an open unlock window: tap Disable 1000 times in the app (window lasts
+# Needs an open unlock window: tap 1000 times in the app (window lasts
 # 2 minutes), OR a finished 24-hour timer. The running daemon checks this, not this script.
 
 set -euo pipefail
@@ -22,7 +22,7 @@ fail() { print -P "%F{red}%BError:%b%f $*" >&2; exit 1; }
 if launchctl print "system/$LABEL" >/dev/null 2>&1 && [[ -x "$BIN_DEST" ]]; then
   say "Asking protection for permission"
   if ! "$BIN_DEST" --authorize-uninstall; then
-    fail "Open Focus Locker and tap Disable 1000 times first."
+    fail "Open Focus Locker and tap 1000 times first."
   fi
 else
   print "Protection is not running. Cleaning up what is left."

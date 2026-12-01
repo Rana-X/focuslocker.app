@@ -72,6 +72,8 @@ targets:
     platform: macOS
     sources:
       - Sources/FocusLockerAgent
+      - path: AppResources/Assets.xcassets
+        buildPhase: resources
     dependencies:
       - target: FocusLockerKit
     settings:
@@ -79,12 +81,15 @@ targets:
         PRODUCT_NAME: FocusLockerAgent
         PRODUCT_BUNDLE_IDENTIFIER: com.focuslocker.agent
         INFOPLIST_FILE: AppResources/FocusLockerAgent-Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SKIP_INSTALL: YES
   FocusLocker:
     type: application
     platform: macOS
     sources:
       - Sources/FocusLocker
+      - path: AppResources/Assets.xcassets
+        buildPhase: resources
     dependencies:
       - target: FocusLockerKit
       - package: Sparkle
@@ -98,6 +103,7 @@ targets:
         PRODUCT_NAME: FocusLocker
         PRODUCT_BUNDLE_IDENTIFIER: com.focuslocker.app
         INFOPLIST_FILE: AppResources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         OTHER_LDFLAGS: "$(inherited) -ObjC"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"
     postBuildScripts:

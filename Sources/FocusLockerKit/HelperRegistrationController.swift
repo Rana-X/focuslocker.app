@@ -15,13 +15,13 @@ enum BackgroundAgentStatus: Equatable {
         case .inactive:
             return "Background locking is off"
         case .starting:
-            return "Background locking is starting"
+            return "Starting background locking"
         case .running:
-            return "Background locking is active"
+            return "Apps stay locked"
         case .requiresApproval:
-            return "Background helper needs approval"
+            return "Needs your approval"
         case .missing:
-            return "Background helper is missing"
+            return "Helper is missing"
         case let .failed(message):
             return message
         }
@@ -30,17 +30,17 @@ enum BackgroundAgentStatus: Equatable {
     var detail: String {
         switch self {
         case .inactive:
-            return "Locks only stay active while Focus Locker itself is open."
+            return "Locks work while Focus Locker is open."
         case .starting:
-            return "Focus Locker is registering the background helper and launching it for this user session."
+            return "This takes a moment."
         case .running:
-            return "Locked apps stay blocked after you close the main app and after you log back in."
+            return "Even after you close Focus Locker."
         case .requiresApproval:
-            return "Approve Focus Locker in System Settings > General > Login Items so macOS allows the background helper to stay active."
+            return "Allow it in System Settings, Login Items."
         case .missing:
-            return "The bundled helper could not be found. Rebuild the app bundle before distributing it."
-        case let .failed(message):
-            return message
+            return "Rebuild the app, then try again."
+        case .failed:
+            return "Try again in a moment."
         }
     }
 

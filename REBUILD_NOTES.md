@@ -10,7 +10,7 @@
 | **Who enforces** | A **root daemon** (`com.focuslocker.enforcer`), not the app |
 | **Re-applies** | Every **30 s** + instantly when hosts or policy files change |
 | **Add a site** | Free, instant |
-| **Remove / pause / uninstall** | **Tap Disable 1000 times** (2-min window, 1 action) OR **24-hour timer** |
+| **Remove / pause / uninstall** | **Tap 1000 times** (2-min window, 1 action) OR **24-hour timer** |
 | **App locking** | Still works (Apps tab) |
 
 ## Install (you run this, needs your Mac password)
@@ -36,8 +36,8 @@ Then:
 **Upgrading** over a running install: same two commands. `install.sh` boots out the old daemon first.
 Old `state.json` with a friend-passcode hash loads fine: list + 24h timer kept, hash dropped on next save.
 
-Remove later: tap Disable 1000 times in the app, then within **2 min** `sudo ./scripts/uninstall.sh`.
-Otherwise it refuses: "Open Focus Locker and tap Disable 1000 times first."
+Remove later: tap 1000 times in the app, then within **2 min** `sudo ./scripts/uninstall.sh`.
+Otherwise it refuses: "Open Focus Locker and tap 1000 times first."
 
 ## Architecture
 
@@ -68,7 +68,7 @@ State: /Library/Application Support/FocusLocker/state.json  (root:wheel 600)
 
 **Anti-cheat rules live in the daemon** (`EnforcerService.swift`, `TapChallenge.swift`):
 
-| Tap Disable 1000 times | Rule |
+| Tap 1000 times | Rule |
 |---|---|
 | **Nonce** | Daemon issues a fresh random one per tap. Only the latest works. |
 | **Speed floor** | Taps < **250 ms** apart: ignored, count kept. |
@@ -126,6 +126,19 @@ State: /Library/Application Support/FocusLocker/state.json  (root:wheel 600)
 1. Friend creates a new **Administrator** account (System Settings → Users & Groups). Friend keeps the password.
 2. Log in as that admin once. Change **your** account to **Standard**.
 3. Now `sudo`, Login Items toggles, and clock changes need the friend.
+
+## UI (design: `~/ninja/brand/DESIGN.md`)
+
+| What | Where |
+|---|---|
+| **Design system** (colors light/dark, type, buttons, cards, lock glyph) | `Sources/FocusLockerKit/DesignSystem.swift` |
+| **Window** (sidebar: Websites / Apps / Settings, ⌘1–3) | `ManagerView.swift`, `ManagerWindowController.swift` |
+| **Websites + tap sheet** | `SiteBlockerView.swift` |
+| **App icon** (from `brand/icon-mac-1024.png`) | `AppResources/Assets.xcassets` (app + agent) |
+| **Demo data** (DEBUG only, no daemon) | `FocusLocker -FLDemo protected [-FLTab apps] [-FLSheet tap] [-FLAppearance dark]` |
+
+Demo states: `protected`, `tapping`, `unlocked`, `waiting`, `paused`, `empty`, `notInstalled`, `update`.
+Screenshots: `~/ninja/brand/screens/mac-*.png`.
 
 ## Tests
 
