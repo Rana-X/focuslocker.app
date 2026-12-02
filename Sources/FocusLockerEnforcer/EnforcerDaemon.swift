@@ -231,12 +231,8 @@ final class EnforcerXPCHandler: NSObject, EnforcerXPCProtocol {
         daemon.perform({ try $0.removeDomain(domain) }, reply: reply)
     }
 
-    func requestUnlock(reply: @escaping @Sendable (Data?, String?) -> Void) {
-        daemon.perform({ try $0.requestUnlock() }, reply: reply)
-    }
-
     func cancelUnlock(reply: @escaping @Sendable (Data?, String?) -> Void) {
-        daemon.perform({ try $0.cancelUnlock() }, reply: reply)
+        daemon.perform({ $0.lockNow() }, reply: reply)
     }
 
     func pause(minutes: Int, reply: @escaping @Sendable (Data?, String?) -> Void) {

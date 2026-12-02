@@ -52,11 +52,8 @@ final class EnforcerClient: @unchecked Sendable {
         await call { $0.removeDomain(domain, reply: $1) }
     }
 
-    func requestUnlock() async -> EnforcerReply {
-        await call { $0.requestUnlock(reply: $1) }
-    }
-
-    func cancelUnlock() async -> EnforcerReply {
+    /// "Lock now": closes an open tap window.
+    func lockNow() async -> EnforcerReply {
         await call { $0.cancelUnlock(reply: $1) }
     }
 

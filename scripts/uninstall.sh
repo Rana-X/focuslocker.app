@@ -3,8 +3,8 @@
 #
 #   sudo ./scripts/uninstall.sh
 #
-# Needs an open unlock window: tap 1000 times in the app (window lasts
-# 2 minutes), OR a finished 24-hour timer. The running daemon checks this, not this script.
+# Needs an open tap window: tap 1000 times in the app, then run this within
+# 2 minutes. There is no other way (no timer). The running daemon checks this, not this script.
 
 set -euo pipefail
 
@@ -21,6 +21,12 @@ fail() { print -P "%F{red}%BError:%b%f $*" >&2; exit 1; }
 
 if launchctl print "system/$LABEL" >/dev/null 2>&1 && [[ -x "$BIN_DEST" ]]; then
   say "Asking protection for permission"
+  # Only an open tap window counts. Checked here too, so an older daemon's
+  # 24h timer (removed in 3.2.0) cannot be used. "windowClosesAt" is only sent while it's open.
+  STATUS_JSON="$("$BIN_DEST" --status 2>/dev/null || true)"
+  if ! print -r -- "$STATUS_JSON" | grep -q '"windowClosesAt"'; then
+    fail "Open Focus Locker and tap 1000 times first. Then run this within 2 minutes."
+  fi
   if ! "$BIN_DEST" --authorize-uninstall; then
     fail "Open Focus Locker and tap 1000 times first."
   fi

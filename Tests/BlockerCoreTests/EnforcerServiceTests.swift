@@ -93,6 +93,17 @@ final class EnforcerServiceTests: TempDirTestCase {
         XCTAssertFalse(service.status().lockedActionsAllowed)
     }
 
+    /// scripts/uninstall.sh greps `--status` JSON for "windowClosesAt": it must appear only while the tap window is open.
+    func testStatusJSONHasWindowKeyOnlyWhileTapWindowOpen() throws {
+        let service = makeService()
+        func json() throws -> String { String(decoding: try JSONCoding.encoder.encode(service.status()), as: UTF8.self) }
+        XCTAssertFalse(try json().contains("\"windowClosesAt\""))
+        tapThousandTimes(service)
+        XCTAssertTrue(try json().contains("\"windowClosesAt\""))
+        try service.authorizeUninstall()
+        XCTAssertFalse(try json().contains("\"windowClosesAt\""), "used up")
+    }
+
     func testTapWindowExpiresAfterTwoMinutes() throws {
         let service = makeService()
         tapThousandTimes(service)
@@ -112,7 +123,8 @@ final class EnforcerServiceTests: TempDirTestCase {
     func testLockNowClosesTapWindow() throws {
         let service = makeService()
         tapThousandTimes(service)
-        try service.cancelUnlock()
+        service.lockNow()
+        XCTAssertFalse(service.status().lockedActionsAllowed)
         XCTAssertThrowsError(try service.removeDomain("youtube.com"))
     }
 
@@ -145,48 +157,100 @@ final class EnforcerServiceTests: TempDirTestCase {
 
         let service = makeService()
         XCTAssertEqual(service.state.domains, ["youtube.com", "reddit.com"], "custom list kept, not reset to defaults")
-        XCTAssertNotNil(service.state.unlockRequest, "24h timer kept")
         XCTAssertEqual(service.state.version, EnforcerState.currentVersion)
 
         let saved = try String(contentsOf: paths.stateURL, encoding: .utf8)
         XCTAssertFalse(saved.contains("passcode"), "old hash dropped on save")
+        XCTAssertFalse(saved.contains("unlockRequest"), "old 24h timer dropped on save")
         XCTAssertThrowsError(try service.removeDomain("reddit.com"))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: paths.stateURL.deletingLastPathComponent().path)
             .allSatisfy { !$0.contains("corrupt") }, "not treated as corrupt")
     }
 
-    func testCooldownUnlocksAfter24HoursAndCanBeCancelled() throws {
+    /// Daemon 3.1.0 state with a finished 24h timer (its 1-hour window would be open right now).
+    /// 3.2.0 must load it safely, keep the list and pause, and ignore the timer: still locked.
+    func testOldSavedCooldownIsIgnored() throws {
+        let legacy = """
+        {
+          "domains" : ["youtube.com", "reddit.com"],
+          "pausedUntil" : "2027-01-15T08:30:00Z",
+          "unlockRequest" : {
+            "bootSessionID" : "boot-0",
+            "requestedAt" : "2027-01-14T07:00:00Z",
+            "requestedContinuousSeconds" : 5
+          },
+          "version" : 2
+        }
+        """
+        try FileManager.default.createDirectory(at: paths.stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(legacy.utf8).write(to: paths.stateURL)
+
         let service = makeService()
-        try service.requestUnlock()
-        clock.advance(23 * 3600)
-        XCTAssertThrowsError(try service.removeDomain("youtube.com"))
+        XCTAssertEqual(service.state.domains, ["youtube.com", "reddit.com"], "list kept, not reset to defaults")
+        XCTAssertNotNil(service.state.pausedUntil, "running pause kept")
+        XCTAssertEqual(service.state.version, EnforcerState.currentVersion)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: paths.stateURL.deletingLastPathComponent().path)
+            .allSatisfy { !$0.contains("corrupt") }, "not treated as corrupt")
 
-        try service.cancelUnlock()
-        clock.advance(2 * 3600)
-        XCTAssertThrowsError(try service.removeDomain("youtube.com"), "cancel resets the timer")
+        let status = service.status()
+        XCTAssertFalse(status.lockedActionsAllowed, "old timer does not unlock")
+        XCTAssertThrowsError(try service.removeDomain("reddit.com")) { XCTAssertEqual($0 as? EnforcerError, .locked) }
+        XCTAssertThrowsError(try service.pause(minutes: 15)) { XCTAssertEqual($0 as? EnforcerError, .locked) }
+        XCTAssertThrowsError(try service.authorizeUninstall()) { XCTAssertEqual($0 as? EnforcerError, .locked) }
 
-        try service.requestUnlock()
-        clock.advance(24 * 3600)
-        try service.removeDomain("youtube.com")
-        XCTAssertFalse(service.state.domains.contains("youtube.com"))
-        try service.removeDomain("ytimg.com") // 24h window allows more than one action
-        _ = try service.addDomains(["ytimg.com"])
+        clock.advance(3 * 24 * 3600) // waiting longer changes nothing
+        XCTAssertThrowsError(try service.removeDomain("reddit.com"))
 
-        clock.advance(2 * 3600) // window closed
-        XCTAssertThrowsError(try service.removeDomain("ytimg.com"))
-        XCTAssertNil(service.state.unlockRequest, "expired request is cleared")
+        _ = try service.addDomains(["x.com"]) // any save rewrites the file
+        let saved = try String(contentsOf: paths.stateURL, encoding: .utf8)
+        XCTAssertFalse(saved.contains("unlockRequest"), "old timer dropped on save")
+        XCTAssertTrue(saved.contains("\"version\" : \(EnforcerState.currentVersion)"))
+
+        let encoded = try JSONCoding.encoder.encode(status)
+        let json = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+        XCTAssertFalse(json.contains("unlockState"), "status no longer reports a timer")
+
+        tapThousandTimes(service)
+        try service.removeDomain("reddit.com")
+        XCTAssertFalse(service.state.domains.contains("reddit.com"), "taps still work")
+    }
+
+    /// A status JSON from a 3.1.0 daemon (with the old timer keys) still decodes in the new app.
+    func testOldDaemonStatusStillDecodes() throws {
+        let old = """
+        {
+          "coveredBrowsers" : [], "daemonVersion" : "3.1.0", "domains" : ["youtube.com"],
+          "lastErrors" : [], "protectionActive" : true,
+          "tap" : { "count" : 0, "required" : 1000 },
+          "unlockClosesAt" : "2027-01-15T09:00:00Z", "unlockState" : "open"
+        }
+        """
+        let status = try JSONCoding.decoder.decode(EnforcerStatus.self, from: Data(old.utf8))
+        XCTAssertFalse(status.lockedActionsAllowed, "only the tap window counts")
+        XCTAssertTrue(EnforcerService.isVersion(status.daemonVersion, olderThan: EnforcerService.version))
+    }
+
+    func testVersionCompare() {
+        XCTAssertEqual(EnforcerService.version, "3.2.0")
+        XCTAssertTrue(EnforcerService.isVersion("3.1.0", olderThan: "3.2.0"))
+        XCTAssertTrue(EnforcerService.isVersion("3.1.9", olderThan: "3.2"))
+        XCTAssertTrue(EnforcerService.isVersion("junk", olderThan: "3.2.0"))
+        XCTAssertFalse(EnforcerService.isVersion("3.2.0", olderThan: "3.2.0"))
+        XCTAssertFalse(EnforcerService.isVersion("3.2", olderThan: "3.2.0"))
+        XCTAssertFalse(EnforcerService.isVersion("3.10.0", olderThan: "3.2.0"))
+        XCTAssertFalse(EnforcerService.isVersion("4.0.0", olderThan: "3.2.0"))
     }
 
     func testStateSurvivesRestart() throws {
         let service = makeService()
-        try service.requestUnlock()
         _ = try service.addDomains(["reddit.com"])
 
         let restarted = makeService()
         XCTAssertTrue(restarted.state.domains.contains("reddit.com"))
-        XCTAssertNotNil(restarted.state.unlockRequest)
         XCTAssertThrowsError(try restarted.removeDomain("reddit.com"))
-        clock.advance(24 * 3600)
+        clock.advance(25 * 3600)
+        XCTAssertThrowsError(try restarted.removeDomain("reddit.com"), "time alone never unlocks")
+        tapThousandTimes(restarted)
         try restarted.removeDomain("reddit.com")
     }
 
@@ -210,7 +274,7 @@ final class EnforcerServiceTests: TempDirTestCase {
         XCTAssertNil(service.state.pausedUntil)
     }
 
-    func testUninstallNeedsTapsOrCooldown() throws {
+    func testUninstallNeedsTaps() throws {
         let service = makeService()
         XCTAssertThrowsError(try service.authorizeUninstall())
         XCTAssertTrue(service.enforcementActive)
@@ -224,8 +288,12 @@ final class EnforcerServiceTests: TempDirTestCase {
         XCTAssertTrue(service.enforcementActive, "unfinished uninstall turns blocking back on")
         XCTAssertThrowsError(try service.authorizeUninstall(), "tap window was used up")
 
-        try service.requestUnlock()
         clock.advance(24 * 3600 + 1)
+        XCTAssertThrowsError(try service.authorizeUninstall(), "waiting a day does not unlock") {
+            XCTAssertEqual($0 as? EnforcerError, .locked)
+        }
+
+        tapThousandTimes(service)
         try service.authorizeUninstall()
         XCTAssertTrue(service.uninstallInProgress)
     }

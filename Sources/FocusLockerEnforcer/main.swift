@@ -8,7 +8,7 @@ import Foundation
 //   --status                       print daemon status as JSON (talks to the daemon)
 //   --teardown                     remove blocks (root, only when the daemon is stopped or unlocked)
 //   --authorize-uninstall          ask the daemon for permission to uninstall
-//                                  (open tap window after 1000 taps, or finished 24h timer)
+//                                  (needs an open tap window: 1000 taps in the app, 2 minutes)
 //   --daemon-version               print the RUNNING daemon's version
 //
 // Time Vault, for scripts/lockdown.sh. All need root (the daemon checks the caller's uid):
@@ -157,7 +157,7 @@ case "--status":
     exit(data == nil ? 1 : 0)
 
 case "--authorize-uninstall":
-    // The daemon decides: an open unlock window (1000 taps, or finished 24h timer) is required.
+    // The daemon decides: an open tap window (1000 taps in the app) is required. Nothing else works.
     let (_, error) = callDaemon { proxy, reply in proxy.authorizeUninstall(reply: reply) }
     if let error {
         if error.contains("not running") || error.contains("did not answer") {

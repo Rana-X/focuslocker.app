@@ -180,6 +180,13 @@ expect_code 1; expect_out "Need 3.1.0"; expect_no_changes
 t daemon_newer; echo "3.10.0" > "$CASE/state/daemon_version"; run --dry-run
 expect_code 0
 
+# Daemon 3.2.0 (24h site timer removed; vault unchanged) passes the 3.1.0 minimum.
+t daemon_3_2_dry; echo "3.2.0" > "$CASE/state/daemon_version"; run --dry-run
+expect_code 0; expect_no_changes
+
+t daemon_3_2; echo "3.2.0" > "$CASE/state/daemon_version"; run
+expect_code 0; expect_out "Your Mac account is locked"; expect_not_admin ranax; expect_phase sealed
+
 t no_sudo_user; RUN_USER="" run
 expect_code 1; expect_out "SUDO_USER is empty"; expect_no_changes
 

@@ -38,7 +38,7 @@ struct SiteBlockerView: View {
                     }
                     VStack(alignment: .leading, spacing: 12) {
                         SectionLabel("Need a change?")
-                        UnlockOptionsCard(status: status, model: model, onStartTapping: {
+                        UnlockOptionsCard(status: status, onStartTapping: {
                             navigation.showTapChallenge = true
                         }, onPause: { minutes in
                             pendingAction = .pause(minutes)
@@ -56,11 +56,7 @@ struct SiteBlockerView: View {
             }
         }
         .sheet(item: $pendingAction) { action in
-            LockedActionSheet(
-                action: action,
-                unlockOpen: model.unlockIsOpen,
-                tapWindowOpen: model.tap?.windowOpen ?? false
-            ) {
+            LockedActionSheet(action: action, unlockOpen: model.unlockIsOpen) {
                 switch action {
                 case let .remove(domain):
                     model.removeSite(domain)
@@ -200,8 +196,6 @@ private struct StatusHero: View {
             if let status = model.status {
                 if status.tap?.windowOpen == true {
                     Text("One change, then it locks again.").bodyStyle(Theme.muted)
-                } else if status.unlockState == .open {
-                    Text(lockAgainLine(status.unlockClosesAt)).bodyStyle(Theme.muted)
                 } else if let paused = status.pausedUntil {
                     Text("Back on at \(paused.formatted(date: .omitted, time: .shortened)).")
                         .bodyStyle(Theme.muted)
@@ -216,11 +210,6 @@ private struct StatusHero: View {
 
     private func protectedLine(_ domains: [String]) -> String {
         domains.contains("youtube.com") ? "YouTube is blocked everywhere." : "Your sites are blocked everywhere."
-    }
-
-    private func lockAgainLine(_ date: Date?) -> String {
-        guard let date else { return "Change what you need." }
-        return "Locks again at \(date.formatted(date: .omitted, time: .shortened))."
     }
 }
 
@@ -294,7 +283,7 @@ private struct UpdateCard: View {
     }
 }
 
-/// Shown while locked actions are allowed (tap window or 24h hour).
+/// Shown while the tap window is open (one locked action, 2 minutes).
 private struct UnlockedCard: View {
     let status: EnforcerStatus
     @ObservedObject var model: SiteBlockerModel
@@ -315,17 +304,14 @@ private struct UnlockedCard: View {
                     }
                     .accessibilityElement(children: .combine)
                 } else {
-                    Text("Unlocked for now")
+                    Text("You have one change")
                         .font(Typo.title)
                         .foregroundStyle(Theme.ink)
-                    if let closesAt = status.unlockClosesAt {
-                        Text("Locks again at \(closesAt.formatted(date: .omitted, time: .shortened)).")
-                            .bodyStyle(Theme.muted)
-                    }
+                    Text("Remove a site, pause, or uninstall.").bodyStyle(Theme.muted)
                 }
             }
             HStack(spacing: 12) {
-                Button("Lock now") { model.cancelUnlock() }
+                Button("Lock now") { model.lockNow() }
                     .buttonStyle(PrimaryButtonStyle())
                 Button("Copy uninstall command") { model.copyUninstallCommand() }
                     .buttonStyle(SecondaryButtonStyle())
@@ -397,10 +383,9 @@ private struct SiteListCard: View {
     }
 }
 
-/// Ways to unlock: tap 1000 times, 24-hour timer, then pause.
+/// The one way to unlock (tap 1000 times), then pause (which needs that unlock).
 private struct UnlockOptionsCard: View {
     let status: EnforcerStatus
-    @ObservedObject var model: SiteBlockerModel
     let onStartTapping: () -> Void
     let onPause: (Int) -> Void
 
@@ -412,8 +397,6 @@ private struct UnlockOptionsCard: View {
                     .disabled(status.tap == nil || status.tap?.windowOpen == true)
                     .accessibilityLabel("Start tapping")
             }
-            Hairline()
-            timerRow
             Hairline()
             OptionRow(title: "Pause blocking",
                       detail: status.pausedUntil != nil ? "Paused right now." : "Needs an unlock first.") {
@@ -430,37 +413,6 @@ private struct UnlockOptionsCard: View {
         .padding(.horizontal, Metrics.cardPadding)
         .padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous).fill(Theme.surface))
-    }
-
-    @ViewBuilder
-    private var timerRow: some View {
-        switch status.unlockState {
-        case .none:
-            OptionRow(title: "Wait 24 hours", detail: "Then unlocked for 1 hour.") {
-                Button("Start timer") { model.requestUnlock() }
-                    .buttonStyle(SecondaryButtonStyle())
-            }
-        case .waiting:
-            OptionRow(title: "Timer running", detail: waitingLine) {
-                Button("Stop timer") { model.cancelUnlock() }
-                    .buttonStyle(SecondaryButtonStyle())
-            }
-        case .open:
-            OptionRow(title: "Timer is open", detail: openLine) {
-                Button("Lock now") { model.cancelUnlock() }
-                    .buttonStyle(SecondaryButtonStyle())
-            }
-        }
-    }
-
-    private var waitingLine: String {
-        guard let opensAt = status.unlockOpensAt else { return "Opens in 24 hours." }
-        return "Opens \(opensAt.formatted(.dateTime.weekday(.abbreviated).hour().minute()))."
-    }
-
-    private var openLine: String {
-        guard let closesAt = status.unlockClosesAt else { return "Unlocked now." }
-        return "Unlocked until \(closesAt.formatted(date: .omitted, time: .shortened))."
     }
 }
 
@@ -488,7 +440,6 @@ private struct OptionRow<Trailing: View>: View {
 private struct LockedActionSheet: View {
     let action: LockedAction
     let unlockOpen: Bool
-    let tapWindowOpen: Bool
     let onConfirm: () -> Void
     let onStartTapping: () -> Void
     let onCancel: () -> Void
@@ -522,8 +473,7 @@ private struct LockedActionSheet: View {
     }
 
     private var detail: String {
-        if !unlockOpen { return "It's locked. Tap 1000 times first." }
-        return tapWindowOpen ? "This uses your one change." : "You're in your unlocked hour."
+        unlockOpen ? "This uses your one change." : "It's locked. Tap 1000 times first."
     }
 }
 

@@ -7,8 +7,10 @@
 #
 # Builds nothing. Copies the already-built app to /Applications, installs the
 # enforcer daemon, and starts it. Safe to run again over a running install:
-# keeps your list, 24h timer and Time Vault (state.json + vault.json are never touched here).
-# An old friend-passcode hash is ignored and dropped.
+# keeps your list and Time Vault (state.json + vault.json are never touched here).
+# Tap progress lives in daemon memory only, so a restart sets it back to 0 (fails closed).
+# Old state is migrated by the daemon: a friend-passcode hash or a 24h site-unlock timer
+# (removed in 3.2.0) is ignored and dropped. The Vault's own 24h wait is unchanged.
 #
 # After scripts/lockdown.sh your account is Standard and cannot sudo. Reinstall as lockadmin
 # (password: Focus Locker -> Vault -> request, wait 24h):

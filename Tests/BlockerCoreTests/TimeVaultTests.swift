@@ -365,6 +365,6 @@ final class VaultServiceTests: TempDirTestCase {
         status.vault = nil
         let decoded = try JSONCoding.decoder.decode(EnforcerStatus.self, from: JSONCoding.encoder.encode(status))
         XCTAssertNil(decoded.vault)
-        XCTAssertEqual(EnforcerService.version, "3.1.0")
+        XCTAssertEqual(EnforcerService.version, "3.2.0")
     }
 }

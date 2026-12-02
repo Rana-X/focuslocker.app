@@ -12,12 +12,13 @@ public enum EnforcerConstants {
 }
 
 /// App (and uninstall CLI) -> root daemon. Every reply is (status JSON, error message).
-/// Locked actions (remove, pause, uninstall) need an open unlock window; the daemon checks it.
+/// Locked actions (remove, pause, uninstall) need an open tap window (1000 taps); the daemon checks it.
+/// Daemon 3.2.0 removed `requestUnlock` (the 24h timer). There is no other way to unlock.
 @objc public protocol EnforcerXPCProtocol {
     func getStatus(reply: @escaping @Sendable (Data?, String?) -> Void)
     func addDomains(_ domains: [String], reply: @escaping @Sendable (Data?, String?) -> Void)
     func removeDomain(_ domain: String, reply: @escaping @Sendable (Data?, String?) -> Void)
-    func requestUnlock(reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// "Lock now": closes an open tap window. Always allowed. (Name kept for older daemons.)
     func cancelUnlock(reply: @escaping @Sendable (Data?, String?) -> Void)
     func pause(minutes: Int, reply: @escaping @Sendable (Data?, String?) -> Void)
     func resume(reply: @escaping @Sendable (Data?, String?) -> Void)

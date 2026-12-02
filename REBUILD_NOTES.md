@@ -10,7 +10,7 @@
 | **Who enforces** | A **root daemon** (`com.focuslocker.enforcer`), not the app |
 | **Re-applies** | Every **30 s** + instantly when hosts or policy files change |
 | **Add a site** | Free, instant |
-| **Remove / pause / uninstall** | **Tap 1000 times** (2-min window, 1 action) OR **24-hour timer** |
+| **Remove / pause / uninstall** | **Tap 1000 times** (2-min window, 1 action). **Only way.** No timer (removed in daemon 3.2.0). |
 | **App locking** | Still works (Apps tab) |
 | **Time Vault** | Daemon holds your Mac admin + Screen Time codes. **Request → wait 24h → see 10 min.** No friend needed. |
 
@@ -35,10 +35,10 @@ Then:
 4. Do the **Screen Time** layer below.
 
 **Upgrading** over a running install: same two commands. `install.sh` boots out the old daemon first.
-Old `state.json` with a friend-passcode hash loads fine: list + 24h timer kept, hash dropped on next save.
+Old `state.json` loads fine: list + pause kept. Friend-passcode hash and old 24h site timer (`unlockRequest`) ignored, dropped on next save. An old timer, even an "open" one, unlocks nothing.
 
 Remove later: tap 1000 times in the app, then within **2 min** `sudo ./scripts/uninstall.sh`.
-Otherwise it refuses: "Open Focus Locker and tap 1000 times first."
+Otherwise it refuses: "Open Focus Locker and tap 1000 times first." The script itself also checks `--status` for an open tap window, so an older daemon's 24h timer can't be used.
 
 ## Time Vault (no friend needed) — daemon 3.1.0, app 2.0.0
 
@@ -47,7 +47,7 @@ Otherwise it refuses: "Open Focus Locker and tap 1000 times first."
 | # | What | Command / where |
 |---|---|---|
 | 1 | Build | `cd ~/ninja/focuslocker.app && xcodegen generate && xcodebuild -project FocusLocker.xcodeproj -scheme FocusLocker -configuration Debug -destination 'platform=macOS' -derivedDataPath .build/xcode build` |
-| 2 | Upgrade daemon to 3.1.0 (keeps list, timer, vault) | `sudo ./scripts/install.sh` |
+| 2 | Upgrade daemon to 3.1.0+ (keeps list, vault) | `sudo ./scripts/install.sh` |
 | 3 | Mac Screen Time code (while still admin) | App → **Vault** → Mac Screen Time → **Set up** → digit guide → **Done, seal it** |
 | 4 | iPhone Screen Time code | App → Vault → iPhone → Set up → digit guide → seal |
 | 5 | Test the lock, changes nothing | `sudo ./scripts/lockdown.sh --dry-run` |
@@ -60,7 +60,7 @@ Otherwise it refuses: "Open Focus Locker and tap 1000 times first."
 | Wait after **Request** | **24h** (stored in vault, can only go **up**; no UI/XPC lowers it) |
 | Visible window | **10 min**, then hidden. New request = new 24h. |
 | Cancel | Any time, free |
-| Clock tricks | Boot-continuous time, same as the 24h unlock |
+| Clock tricks | Boot-continuous time (`DelayTimer.swift`) |
 | Screen Time codes | 4 random digits. While **unsealed**: digit guide, one digit at a time, twice (enter + confirm). **"Done, seal it"** = sealed forever. "Make a new code" while unsealed. |
 | Mac admin password | 24 chars, `A–Z 2–9` minus look-alikes (no I L O 0 1), from `SecRandomCopyBytes`. **Never shown at creation.** Only root (lockdown.sh) gets it, over XPC (caller uid 0). Only root seals it. |
 | Storage | `/Library/Application Support/FocusLocker/vault.json`, root:wheel **0600**. Saved before a secret is handed out. Corrupt file → moved aside (`vault.corrupt-*.json`), never deleted. |
@@ -78,7 +78,7 @@ Otherwise it refuses: "Open Focus Locker and tap 1000 times first."
 - **argv exposure**: `sysadminctl` and `dscl -authonly` only take the password as an argument → visible to `ps` for milliseconds. You're the only user and still admin then. Never printed, logged, or written to disk.
 - **Secure token**: skipped (needs your password typed in). Not needed: your account keeps its token and unlocks FileVault.
 - `--resume`: lockadmin exists from a half-finished run → re-verifies with the saved password, seals, demotes. Never deletes an account it didn't create.
-- Tests: `./scripts/tests/test_lockdown.sh` (stub commands, temp dir, refuses root) — **108 checks**: order, rollback, dry-run makes no changing call, password never in output.
+- Tests: `./scripts/tests/test_lockdown.sh` (stub commands, temp dir, refuses root) — **114 checks** (incl. daemon 3.2.0): order, rollback, dry-run makes no changing call, password never in output.
 
 **Getting admin back:** Vault → Mac admin password → **Request** → 24h → **Show** (10 min). Then System Settings → Users & Groups → you → "Allow this user to administer this computer" (sign in as lockadmin), or `su lockadmin` then `sudo dseditgroup -o edit -a <you> -t user admin`.
 **Reinstall after lockdown:** `su lockadmin` then `sudo ~/ninja/focuslocker.app/scripts/install.sh`.
@@ -132,9 +132,8 @@ State: /Library/Application Support/FocusLocker/state.json  (root:wheel 600)
 | **Clock** | Uses boot-continuous time. Changing the system clock doesn't help. |
 | **UI** | Button jumps to a random spot each tap. No keyboard shortcut (holding Return does nothing). |
 
-- 24h timer: request → wait **24h** → unlocked for **1h** (any number of actions) → locks again. Cancel any time.
-- Timer uses **boot-continuous time** too, so moving the clock forward doesn't help.
-- "Lock now" closes both windows. Always free.
+- **No 24h site timer** (removed in daemon 3.2.0 / app build 201). Tapping is the only unlock. The Vault's 24h wait is separate and unchanged.
+- "Lock now" closes the tap window. Always free.
 - Missing / corrupt state → **default list** (fails closed).
 - Pause: max **2 hours**, needs an open window. Ends early for free.
 - XPC: daemon only accepts clients signed by **team PN9G8W86X6** as `com.focuslocker.app` / `.enforcer`.
@@ -189,14 +188,26 @@ State: /Library/Application Support/FocusLocker/state.json  (root:wheel 600)
 | **Menu bar icon** | `NSImage.lockTemplate` — template (black + alpha), 1x + 2x bitmaps, 16–18 pt |
 | **Demo data** (DEBUG only, no daemon) | `FocusLocker -FLDemo protected [-FLTab apps\|vault] [-FLSheet tap\|lock\|digit\|reveal] [-FLVault mixed\|fresh\|setup] [-FLAppearance dark] [-FLSnapshot p.png]`, `-FLAbout`, `-FLMenuIcon p.png` |
 
-Demo states: `protected`, `tapping`, `unlocked`, `waiting`, `paused`, `empty`, `notInstalled`, `update`.
+Demo states: `protected`, `tapping`, `unlocked`, `paused`, `empty`, `notInstalled`, `update`.
 Screenshots: `~/ninja/brand/screens/mac-*.png` (vault: `mac-vault*.png`; `mac-about*.png`; `mac-menubar-icon.png` is a rendered preview, not a screen capture).
+
+## Daemon 3.2.0 / build 201: taps only
+
+| What | Change |
+|---|---|
+| **Site unlock** | Tap 1000 times only. 24h timer gone: daemon, XPC (`requestUnlock` removed), app card, CLI text. |
+| **Kept** | `cancelUnlock` XPC name (= "Lock now"), so a new app can still talk to an old daemon. |
+| **Old state** | `unlockRequest` key ignored, dropped on next save. State version 2 → 3. |
+| **Status JSON** | No `unlockState` / `unlockOpensAt` / `unlockClosesAt`. Old daemon's extra keys still decode. |
+| **uninstall.sh** | Refuses unless `--status` shows an open tap window, then asks the daemon. |
+| **Vault** | Unchanged: request → 24h → 10 min. `UnlockPolicy` etc. now live in `DelayTimer.swift`. |
+| **Upgrade** | `sudo ./scripts/install.sh` (same as before; keeps list + vault). |
 
 ## Release 2.0.0
 
 | What | Where |
 |---|---|
-| Version | `MARKETING_VERSION 2.0.0`, `CURRENT_PROJECT_VERSION 200` in `project.yml` (app, agent, enforcer). Daemon protocol version is separate: `EnforcerService.version` = 3.1.0. |
+| Version | `MARKETING_VERSION 2.0.0`, `CURRENT_PROJECT_VERSION 201` in `project.yml` (app, agent, enforcer). Daemon protocol version is separate: `EnforcerService.version` = 3.2.0. App shows "Update needed" while the running daemon is older. |
 | License | `LICENSE` (proprietary). `THIRD_PARTY_NOTICES.md` (Sparkle 2.10.1 MIT + its bundled bsdiff, sais-lite, ed25519, SUSignatureVerifier) — bundled in app Resources. |
 | Copyright | `NSHumanReadableCopyright` "© 2026 Focus Locker. All rights reserved." |
 
@@ -204,4 +215,4 @@ Screenshots: `~/ninja/brand/screens/mac-*.png` (vault: `mac-vault*.png`; `mac-ab
 
 `xcodebuild test -project FocusLocker.xcodeproj -scheme FocusLocker -destination 'platform=macOS' -derivedDataPath .build/xcode`
 
-**83 tests** (+ 108 lockdown.sh stub checks: `./scripts/tests/test_lockdown.sh`). Vault: 24h gate, 10-min window, cancel, per-entry, clock change, delay only up, sealed vs unsealed, root-only admin, setup reveal refused for admin, save-before-reveal, corrupt file kept, 0600 file. Also covers: hosts block (idempotent, keeps other lines, repairs damage), domain normalization (scheme/path/port/www, junk rejected), tap challenge (counting, 250 ms floor, 10 s reset, wrong/old nonce, window at 1000, 2-min expiry, one action), 24h timer (clock-change proof), pause, uninstall gate, old-state migration, policy merge/teardown. **All in temp folders — never real `/etc/hosts` or `/Library`.**
+**86 tests** (+ 114 lockdown.sh stub checks: `./scripts/tests/test_lockdown.sh`). Vault: 24h gate, 10-min window, cancel, per-entry, clock change, delay only up, sealed vs unsealed, root-only admin, setup reveal refused for admin, save-before-reveal, corrupt file kept, 0600 file. Also covers: hosts block (idempotent, keeps other lines, repairs damage), domain normalization (scheme/path/port/www, junk rejected), tap challenge (counting, 250 ms floor, 10 s reset, wrong/old nonce, window at 1000, 2-min expiry, one action), delay timer (clock-change proof, used by the vault), pause, uninstall gate (taps only; waiting a day does nothing), old-state migration (passcode hash, old 24h timer ignored even when "open"), old daemon status decodes, policy merge/teardown. **All in temp folders — never real `/etc/hosts` or `/Library`.**

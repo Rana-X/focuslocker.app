@@ -7,7 +7,7 @@ import BlockerCore
 ///     FocusLocker -FLDemo protected [-FLTab apps|vault] [-FLSheet tap|lock|setup|digit|reveal]
 ///                 [-FLVault mixed|fresh|setup] [-FLAppearance dark] [-FLSnapshot /path.png]
 ///
-/// States: protected, tapping, unlocked, waiting, paused, empty, notInstalled, update.
+/// States: protected, tapping, unlocked, paused, empty, notInstalled, update.
 /// Vault: mixed (sealed / waiting / visible), fresh (nothing set up), setup (Screen Time code unsealed).
 @MainActor
 struct DemoMode {
@@ -86,16 +86,13 @@ struct DemoMode {
         let browsers = ["Chrome", "Brave", "Edge", "Firefox", "Safari"]
         func status(
             domains: [String] = DefaultBlocklist.domains,
-            unlock: EnforcerStatus.UnlockState = .none,
-            opensAt: Date? = nil,
-            closesAt: Date? = nil,
             paused: Date? = nil,
             tap: TapStatus? = TapStatus(count: 0, required: 1000, nonce: "demo", windowClosesAt: nil, lastResult: nil),
             active: Bool = true
         ) -> EnforcerStatus {
-            EnforcerStatus(domains: domains, unlockState: unlock, unlockOpensAt: opensAt, unlockClosesAt: closesAt,
-                           pausedUntil: paused, tap: tap, protectionActive: active, lastAppliedAt: now,
-                           lastErrors: [], coveredBrowsers: browsers, daemonVersion: "3.1.0", vault: vault)
+            EnforcerStatus(domains: domains, pausedUntil: paused, tap: tap, protectionActive: active,
+                           lastAppliedAt: now, lastErrors: [], coveredBrowsers: browsers,
+                           daemonVersion: EnforcerService.version, vault: vault)
         }
 
         switch state {
@@ -109,9 +106,6 @@ struct DemoMode {
             model.applyDemo(status: status(tap: TapStatus(count: 1000, required: 1000, nonce: nil,
                                                           windowClosesAt: now.addingTimeInterval(102),
                                                           lastResult: .unlocked)),
-                            connection: .installed)
-        case "waiting":
-            model.applyDemo(status: status(unlock: .waiting, opensAt: now.addingTimeInterval(23 * 3600)),
                             connection: .installed)
         case "paused":
             model.applyDemo(status: status(paused: now.addingTimeInterval(40 * 60), active: false),

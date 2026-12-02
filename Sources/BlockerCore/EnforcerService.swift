@@ -24,16 +24,10 @@ public enum EnforcerError: Error, Equatable, LocalizedError {
 }
 
 /// What the app shows. Sent over XPC as JSON.
+/// Daemons before 3.2.0 also sent `unlockState` / `unlockOpensAt` / `unlockClosesAt`
+/// (the removed 24h timer). Decoding ignores them.
 public struct EnforcerStatus: Codable, Equatable, Sendable {
-    public enum UnlockState: String, Codable, Sendable {
-        case none, waiting, open
-    }
-
     public var domains: [String]
-    /// 24-hour timer.
-    public var unlockState: UnlockState
-    public var unlockOpensAt: Date?
-    public var unlockClosesAt: Date?
     public var pausedUntil: Date?
     /// Tap-1000-times challenge. Nil only from an older daemon (needs reinstall).
     public var tap: TapStatus?
@@ -47,9 +41,6 @@ public struct EnforcerStatus: Codable, Equatable, Sendable {
 
     public init(
         domains: [String],
-        unlockState: UnlockState,
-        unlockOpensAt: Date?,
-        unlockClosesAt: Date?,
         pausedUntil: Date?,
         tap: TapStatus?,
         protectionActive: Bool,
@@ -60,9 +51,6 @@ public struct EnforcerStatus: Codable, Equatable, Sendable {
         vault: VaultStatus? = nil
     ) {
         self.domains = domains
-        self.unlockState = unlockState
-        self.unlockOpensAt = unlockOpensAt
-        self.unlockClosesAt = unlockClosesAt
         self.pausedUntil = pausedUntil
         self.tap = tap
         self.protectionActive = protectionActive
@@ -73,26 +61,43 @@ public struct EnforcerStatus: Codable, Equatable, Sendable {
         self.vault = vault
     }
 
-    /// Locked actions are allowed right now (24h timer open or tap window open).
+    /// Locked actions are allowed right now: the tap window is open.
     public var lockedActionsAllowed: Bool {
-        unlockState == .open || (tap?.windowOpen ?? false)
+        tap?.windowOpen ?? false
     }
 }
 
 /// All rules for adding, removing, pausing and uninstalling.
 /// Runs inside the root daemon only, so the app cannot skip these checks.
+/// The only way to unlock a locked action is the tap challenge (1000 taps, one action, 2 minutes).
 /// Not thread-safe: the daemon calls it from one serial queue.
 public final class EnforcerService: @unchecked Sendable {
     public static let maximumPauseMinutes = 120
     public static let uninstallGrace: TimeInterval = 10 * 60
-    public static let version = "3.1.0"
+    public static let version = "3.2.0"
+
+    /// "3.1.0" is older than "3.2.0". Missing parts count as 0. Unreadable counts as older.
+    public static func isVersion(_ version: String, olderThan required: String) -> Bool {
+        func parts(_ text: String) -> [Int]? {
+            let pieces = text.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+            guard !pieces.isEmpty, !pieces.contains(nil) else { return nil }
+            return pieces.compactMap { $0 }
+        }
+        guard let have = parts(version) else { return true }
+        guard let need = parts(required) else { return false }
+        for index in 0..<max(have.count, need.count) {
+            let mine = index < have.count ? have[index] : 0
+            let wanted = index < need.count ? need[index] : 0
+            if mine != wanted { return mine < wanted }
+        }
+        return false
+    }
 
     public private(set) var state: EnforcerState
     /// In memory only: a daemon restart drops progress and closes the window.
     public private(set) var tapChallenge: TapChallenge
     private let store: EnforcerStateStore
     private let clock: UnlockClock
-    private let policy: UnlockPolicy
 
     public var lastAppliedAt: Date?
     public var lastErrors: [String] = []
@@ -100,13 +105,11 @@ public final class EnforcerService: @unchecked Sendable {
     public init(
         store: EnforcerStateStore,
         clock: UnlockClock = SystemUnlockClock(),
-        policy: UnlockPolicy = .standard,
         tapRules: TapRules = .standard,
         nonces: NonceSource = SecureNonceSource()
     ) {
         self.store = store
         self.clock = clock
-        self.policy = policy
         self.tapChallenge = TapChallenge(rules: tapRules, clock: clock, nonces: nonces)
         self.state = store.load()
         // Make sure a fresh install writes its defaults to disk.
@@ -114,10 +117,6 @@ public final class EnforcerService: @unchecked Sendable {
     }
 
     // MARK: - Read
-
-    public var unlockPhase: UnlockPhase {
-        policy.phase(for: state.unlockRequest, clock: clock)
-    }
 
     /// False while paused or while an approved uninstall is in progress.
     public var enforcementActive: Bool {
@@ -136,10 +135,6 @@ public final class EnforcerService: @unchecked Sendable {
     public func refresh() {
         var changed = false
         let now = clock.now
-        if unlockPhase == .expired {
-            state.unlockRequest = nil
-            changed = true
-        }
         if let paused = state.pausedUntil, paused <= now {
             state.pausedUntil = nil
             changed = true
@@ -155,26 +150,8 @@ public final class EnforcerService: @unchecked Sendable {
     public func status() -> EnforcerStatus {
         refresh()
         let now = clock.now
-        var unlockState = EnforcerStatus.UnlockState.none
-        var opensAt: Date?
-        var closesAt: Date?
-        switch unlockPhase {
-        case let .waiting(remaining):
-            unlockState = .waiting
-            opensAt = now.addingTimeInterval(remaining)
-            closesAt = opensAt?.addingTimeInterval(policy.windowDuration)
-        case let .open(remaining):
-            unlockState = .open
-            closesAt = now.addingTimeInterval(remaining)
-        case .none, .expired:
-            break
-        }
-
         return EnforcerStatus(
             domains: state.domains,
-            unlockState: unlockState,
-            unlockOpensAt: opensAt,
-            unlockClosesAt: closesAt,
             pausedUntil: state.pausedUntil,
             tap: tapChallenge.status(at: now),
             protectionActive: enforcementActive,
@@ -204,18 +181,9 @@ public final class EnforcerService: @unchecked Sendable {
         return added
     }
 
-    public func requestUnlock() throws {
-        refresh()
-        guard state.unlockRequest == nil else { return }
-        state.unlockRequest = UnlockRequest(clock: clock)
-        try persist()
-    }
-
-    /// Cancel the 24h request and close any open unlock window. Always allowed.
-    public func cancelUnlock() throws {
+    /// "Lock now": closes an open tap window. Always allowed.
+    public func lockNow() {
         tapChallenge.closeWindow()
-        state.unlockRequest = nil
-        try persist()
     }
 
     // MARK: - Tap challenge
@@ -265,10 +233,8 @@ public final class EnforcerService: @unchecked Sendable {
         try persist()
     }
 
-    /// Open 24h timer window (any number of actions until it closes),
-    /// or an open tap window (used up by this one action).
+    /// Needs an open tap window. This one action uses it up.
     private func authorizeLockedAction() throws {
-        if unlockPhase.isOpen { return }
         if tapChallenge.consumeWindow() { return }
         throw EnforcerError.locked
     }

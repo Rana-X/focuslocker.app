@@ -34,11 +34,15 @@ final class SiteBlockerModel: ObservableObject {
     }
 
     var domains: [String] { status?.domains ?? [] }
-    /// 24h timer open or tap window open. The daemon re-checks every action.
+    /// Tap window open (1000 taps done). The daemon re-checks every action.
     var unlockIsOpen: Bool { status?.lockedActionsAllowed ?? false }
     var tap: TapStatus? { status?.tap }
-    /// Installed daemon predates the tap challenge. Install again.
-    var daemonIsOld: Bool { status != nil && status?.tap == nil }
+    /// Installed daemon is older than this app (no tap challenge, or still has the old 24h timer).
+    /// Install again.
+    var daemonIsOld: Bool {
+        guard let status else { return false }
+        return status.tap == nil || EnforcerService.isVersion(status.daemonVersion, olderThan: EnforcerService.version)
+    }
     /// Sites are being blocked right now.
     var isProtected: Bool { connection == .installed && (status?.protectionActive ?? false) }
 
@@ -112,12 +116,8 @@ final class SiteBlockerModel: ObservableObject {
         run(showSuccess: "\(domain) removed.") { await $0.removeDomain(domain) }
     }
 
-    func requestUnlock() {
-        run(showSuccess: "Timer started. Opens in 24 hours.") { await $0.requestUnlock() }
-    }
-
-    func cancelUnlock() {
-        run(showSuccess: "Locked again.") { await $0.cancelUnlock() }
+    func lockNow() {
+        run(showSuccess: "Locked again.") { await $0.lockNow() }
     }
 
     func pause(minutes: Int) {

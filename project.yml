@@ -18,7 +18,7 @@ settings:
     PROVISIONING_PROFILE_SPECIFIER: ""
     # One version for the app, the login-item helper and the enforcer binary.
     MARKETING_VERSION: "2.0.0"
-    CURRENT_PROJECT_VERSION: "200"
+    CURRENT_PROJECT_VERSION: "201"
 targets:
   BlockerCore:
     type: library.static

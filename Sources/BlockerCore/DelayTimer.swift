@@ -1,7 +1,8 @@
 import Darwin
 import Foundation
 
-/// Time source for the 24-hour unlock timer. Injected so tests can fake it.
+/// Time source for delayed timers (Time Vault reveal wait) and the tap challenge.
+/// Injected so tests can fake it.
 public protocol UnlockClock: Sendable {
     var now: Date { get }
     /// Seconds since boot, including sleep. Changing the system clock does not move it.
@@ -36,7 +37,7 @@ public struct SystemUnlockClock: UnlockClock {
     }
 }
 
-/// A pending "let me unlock" request. Stored by the root daemon only.
+/// A pending "let me see it" request (Time Vault). Stored by the root daemon only.
 public struct UnlockRequest: Codable, Equatable, Sendable {
     public var requestedAt: Date
     public var requestedContinuousSeconds: TimeInterval
@@ -73,12 +74,12 @@ public enum UnlockPhase: Equatable, Sendable {
     }
 }
 
-/// Request -> wait 24h -> unlocked for 1h -> locked again.
+/// Request -> wait `waitDuration` -> open for `windowDuration` -> closed again.
+/// Used by the Time Vault (24h wait, 10-min window). Site unlocks do not use it:
+/// they only open through the tap challenge.
 public struct UnlockPolicy: Sendable {
     public var waitDuration: TimeInterval
     public var windowDuration: TimeInterval
-
-    public static let standard = UnlockPolicy(waitDuration: 24 * 60 * 60, windowDuration: 60 * 60)
 
     public init(waitDuration: TimeInterval, windowDuration: TimeInterval) {
         self.waitDuration = waitDuration

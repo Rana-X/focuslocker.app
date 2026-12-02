@@ -2,27 +2,26 @@ import Foundation
 
 /// Everything the root daemon remembers. Lives in a root-only file.
 ///
-/// Version 1 also stored a friend passcode hash (`passcode`, `failedPasscodeAttempts`,
-/// `passcodeLockedUntil`). Those keys are ignored on load and dropped on the next save.
+/// Older versions stored keys that are now ignored on load and dropped on the next save:
+/// - v1: a friend passcode hash (`passcode`, `failedPasscodeAttempts`, `passcodeLockedUntil`).
+/// - v1, v2: `unlockRequest`, the 24-hour site-unlock timer (removed in daemon 3.2.0).
+///   A saved timer, even an open one, unlocks nothing: only the tap challenge does.
 public struct EnforcerState: Codable, Equatable, Sendable {
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public var version: Int
     public var domains: [String]
-    public var unlockRequest: UnlockRequest?
     public var pausedUntil: Date?
     public var uninstallAuthorizedUntil: Date?
 
     public init(
         version: Int = EnforcerState.currentVersion,
         domains: [String],
-        unlockRequest: UnlockRequest? = nil,
         pausedUntil: Date? = nil,
         uninstallAuthorizedUntil: Date? = nil
     ) {
         self.version = version
         self.domains = domains
-        self.unlockRequest = unlockRequest
         self.pausedUntil = pausedUntil
         self.uninstallAuthorizedUntil = uninstallAuthorizedUntil
     }

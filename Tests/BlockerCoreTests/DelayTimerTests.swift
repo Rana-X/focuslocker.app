@@ -20,14 +20,15 @@ final class FakeClock: UnlockClock, @unchecked Sendable {
     }
 }
 
-final class UnlockCooldownTests: XCTestCase {
-    private let policy = UnlockPolicy.standard
+/// The delayed-open timer behind the Time Vault (24h wait, then a 10-minute window).
+final class DelayTimerTests: XCTestCase {
+    private let policy = UnlockPolicy(waitDuration: TimeVault.defaultDelay, windowDuration: TimeVault.revealWindow)
 
     func testNoRequestIsLocked() {
         XCTAssertEqual(policy.phase(for: nil, clock: FakeClock()), .none)
     }
 
-    func testWaitsTwentyFourHoursThenOpensForOneHour() {
+    func testWaitsTwentyFourHoursThenOpensForTenMinutes() {
         let clock = FakeClock()
         let request = UnlockRequest(clock: clock)
 
@@ -43,7 +44,7 @@ final class UnlockCooldownTests: XCTestCase {
         clock.advance(1)
         XCTAssertTrue(policy.phase(for: request, clock: clock).isOpen)
 
-        clock.advance(59 * 60)
+        clock.advance(9 * 60)
         XCTAssertTrue(policy.phase(for: request, clock: clock).isOpen)
 
         clock.advance(60)
@@ -56,7 +57,7 @@ final class UnlockCooldownTests: XCTestCase {
         clock.now = clock.now.addingTimeInterval(3 * 24 * 3600) // wall clock jumps 3 days
         clock.continuousSeconds += 10 // only 10 real seconds passed
         guard case .waiting = policy.phase(for: request, clock: clock) else {
-            return XCTFail("clock change must not open the unlock")
+            return XCTFail("clock change must not open it")
         }
     }
 
