@@ -50,7 +50,7 @@ final class StatusBarController: NSObject {
         menu.removeAllItems()
 
         let openItem = NSMenuItem(
-            title: "Open Locker",
+            title: "Open Focus Locker",
             action: #selector(handleOpenLocker),
             keyEquivalent: ""
         )
@@ -59,12 +59,13 @@ final class StatusBarController: NSObject {
 
         menu.addItem(.separator())
 
-        let lockedAppsItem = NSMenuItem(title: "Locked Apps", action: nil, keyEquivalent: "")
+        let lockedAppsItem = NSMenuItem(title: "Locked apps", action: nil, keyEquivalent: "")
         let lockedAppIDs = model.lockedBundleIDs.sorted {
             model.displayName(for: $0).localizedStandardCompare(model.displayName(for: $1)) == .orderedAscending
         }
 
         if lockedAppIDs.isEmpty {
+            lockedAppsItem.title = "No apps locked"
             lockedAppsItem.isEnabled = false
         } else {
             let submenu = NSMenu()
@@ -85,7 +86,7 @@ final class StatusBarController: NSObject {
         menu.addItem(.separator())
 
         let disableAndQuitItem = NSMenuItem(
-            title: "Disable All Locks and Quit",
+            title: "Turn Off App Locks and Quit",
             action: #selector(handleDisableAllLocksAndQuit),
             keyEquivalent: ""
         )
@@ -94,14 +95,13 @@ final class StatusBarController: NSObject {
     }
 
     private func updateStatusIcon() {
-        let symbolName = model.hasActiveLocks ? "lock.fill" : "lock.open"
-        statusItem.button?.image = NSImage(
-            systemSymbolName: symbolName,
-            accessibilityDescription: "Focus Locker"
-        )
-        statusItem.button?.toolTip = model.hasActiveLocks
-            ? "Focus Locker: locks active"
-            : "Focus Locker: no active locks"
+        // Same lock as the app icon, drawn as a template so it fits the menu bar.
+        let image = NSImage.lockTemplate(size: 18, open: !model.hasActiveLocks)
+        image.accessibilityDescription = model.hasActiveLocks
+            ? "Focus Locker: apps locked"
+            : "Focus Locker: no apps locked"
+        statusItem.button?.image = image
+        statusItem.button?.toolTip = image.accessibilityDescription
     }
 
     @objc

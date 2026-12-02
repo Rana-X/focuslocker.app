@@ -1,6 +1,8 @@
 # Focus Locker
 
-Native macOS focus utility with a Dock app for management and a bundled background helper that keeps locked apps closed after you quit the main window.
+Native macOS focus utility. **Headline feature: website blocking** (YouTube by default) enforced by a root daemon across Safari, Chrome, Brave, Edge, Firefox and more. Also locks apps.
+
+See **[REBUILD_NOTES.md](REBUILD_NOTES.md)** for architecture, install steps, and known bypasses.
 
 ## Run
 

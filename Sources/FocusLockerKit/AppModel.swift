@@ -14,12 +14,17 @@ final class AppModel: ObservableObject {
     private var distributedObservers: [NSObjectProtocol] = []
 
     var retryBackgroundHelper: (() -> Void)?
+    var checkForUpdates: (() -> Void)?
+    /// Off for DEBUG demo data, so other Focus Locker processes are never told.
+    private let broadcastsChanges: Bool
 
     init(
         lockStore: LockStore = LockStore(),
         appScanner: AppScanner = AppScanner(),
-        unsupportedBundleIDs: Set<String> = AppModel.defaultUnsupportedBundleIDs
+        unsupportedBundleIDs: Set<String> = AppModel.defaultUnsupportedBundleIDs,
+        broadcastsChanges: Bool = true
     ) {
+        self.broadcastsChanges = broadcastsChanges
         self.lockStore = lockStore
         self.appScanner = appScanner
         self.unsupportedBundleIDs = unsupportedBundleIDs
@@ -166,7 +171,9 @@ final class AppModel: ObservableObject {
         } else {
             lockStore.saveLockedBundleIDs(lockedBundleIDs)
         }
-        FocusLockerBroadcaster.postLockStateDidChange()
+        if broadcastsChanges {
+            FocusLockerBroadcaster.postLockStateDidChange()
+        }
     }
 
     private static let defaultUnsupportedBundleIDs: Set<String> = [
