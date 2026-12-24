@@ -11,10 +11,6 @@
 # Tap progress lives in daemon memory only, so a restart sets it back to 0 (fails closed).
 # Old state is migrated by the daemon: a friend-passcode hash or a 24h site-unlock timer
 # (removed in 3.2.0) is ignored and dropped. The Vault's own 24h wait is unchanged.
-#
-# After scripts/lockdown.sh your account is Standard and cannot sudo. Reinstall as lockadmin
-# (password: Focus Locker -> Vault -> request, wait 24h):
-#   su lockadmin        then   sudo /path/to/focuslocker.app/scripts/install.sh
 
 set -euo pipefail
 
@@ -28,7 +24,7 @@ say()  { print -P "%B==>%b $*"; }
 fail() { print -P "%F{red}%BError:%b%f $*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || fail "Run with sudo:  sudo $0 ${1:-}
-  Standard account (after lockdown)? First:  su lockadmin   (password from Focus Locker -> Vault)"
+  Standard account? First:  su <admin account>"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 

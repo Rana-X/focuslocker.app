@@ -14,15 +14,6 @@ extension SiteBlockerModel {
         vault?.entry(id) ?? VaultEntryStatus(id: id, phase: .notSetUp)
     }
 
-    /// The command the user pastes into Terminal to lock the Mac account.
-    static let lockdownCommand = "cd ~/ninja/focuslocker.app && sudo ./scripts/lockdown.sh"
-
-    func copyLockdownCommand(resume: Bool = false) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(Self.lockdownCommand + (resume ? " --resume" : ""), forType: .string)
-        show("Copied. Paste it in Terminal.", isError: false)
-    }
-
     func vaultRequest(_ id: VaultEntryID) {
         #if DEBUG
         if isDemo { demoSet(id, .waiting, opens: Date().addingTimeInterval(24 * 3600)) }

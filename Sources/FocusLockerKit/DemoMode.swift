@@ -4,7 +4,7 @@ import BlockerCore
 
 /// DEBUG only. Launch with fake daemon state for design review and screenshots.
 ///
-///     FocusLocker -FLDemo protected [-FLTab apps|vault] [-FLSheet tap|lock|setup|digit|reveal]
+///     FocusLocker -FLDemo protected [-FLTab apps|vault] [-FLSheet tap|setup|digit|reveal]
 ///                 [-FLVault mixed|fresh|setup] [-FLAppearance dark] [-FLSnapshot /path.png]
 ///
 /// States: protected, tapping, unlocked, paused, empty, notInstalled, update.
@@ -43,7 +43,6 @@ struct DemoMode {
             menuIconPath: value("-FLMenuIcon"),
             vaultSheet: {
                 switch value("-FLSheet") {
-                case "lock": return .lockMac
                 case "setup", "digit": return .screenTime(.macScreenTime)
                 case "reveal": return .reveal(.macAdmin)
                 default: return nil

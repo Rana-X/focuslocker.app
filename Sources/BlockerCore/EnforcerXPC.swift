@@ -35,7 +35,7 @@ public enum EnforcerConstants {
     func vaultCreateCode(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
     /// Secret. Unsealed Screen Time code, for the one-time digit guide.
     func vaultSetupSecret(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
-    /// Status. Seal forever. `macAdmin` needs a root caller.
+    /// Status. Seal a Screen Time code forever.
     func vaultSeal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
     /// Status. Start the wait (default 24h).
     func vaultRequestReveal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
@@ -45,12 +45,6 @@ public enum EnforcerConstants {
     func vaultReveal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void)
     /// Status. Make the wait longer. There is no way to make it shorter.
     func vaultRaiseDelay(hours: Int, reply: @escaping @Sendable (Data?, String?) -> Void)
-    /// Secret. Root only: new `lockadmin` password for scripts/lockdown.sh. Refused once sealed.
-    func vaultCreateAdminSecret(reply: @escaping @Sendable (Data?, String?) -> Void)
-    /// Secret. Root only: the stored `lockadmin` password (lockdown.sh --resume re-verifies with it).
-    func vaultReadAdminSecret(reply: @escaping @Sendable (Data?, String?) -> Void)
-    /// Status. Root only: error unless `secret` equals the saved `lockadmin` password.
-    func vaultCheckAdminSecret(_ secret: String, reply: @escaping @Sendable (Data?, String?) -> Void)
 }
 
 public enum CodeSigningInfo {

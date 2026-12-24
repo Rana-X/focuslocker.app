@@ -136,10 +136,7 @@ final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable
             newConnection.setCodeSigningRequirement(clientRequirement)
         }
         newConnection.exportedInterface = NSXPCInterface(with: EnforcerXPCProtocol.self)
-        // Root-only vault calls (lockdown script) are decided by the caller's effective uid.
-        // The app runs as the user, so it can never make them.
-        let caller: VaultCaller = newConnection.effectiveUserIdentifier == 0 ? .root : .user
-        newConnection.exportedObject = EnforcerXPCHandler(daemon: self, caller: caller)
+        newConnection.exportedObject = EnforcerXPCHandler(daemon: self)
         newConnection.resume()
         return true
     }
@@ -212,11 +209,9 @@ final class EnforcerDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable
 
 final class EnforcerXPCHandler: NSObject, EnforcerXPCProtocol {
     private let daemon: EnforcerDaemon
-    private let caller: VaultCaller
 
-    init(daemon: EnforcerDaemon, caller: VaultCaller) {
+    init(daemon: EnforcerDaemon) {
         self.daemon = daemon
-        self.caller = caller
     }
 
     func getStatus(reply: @escaping @Sendable (Data?, String?) -> Void) {
@@ -266,8 +261,7 @@ final class EnforcerXPCHandler: NSObject, EnforcerXPCProtocol {
     }
 
     func vaultSeal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
-        let caller = self.caller
-        daemon.performVault("seal \(entry)", { try $0.seal(VaultService.entryID(entry), caller: caller) }, reply: reply)
+        daemon.performVault("seal \(entry)", { try $0.seal(VaultService.entryID(entry)) }, reply: reply)
     }
 
     func vaultRequestReveal(_ entry: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
@@ -284,25 +278,6 @@ final class EnforcerXPCHandler: NSObject, EnforcerXPCProtocol {
 
     func vaultRaiseDelay(hours: Int, reply: @escaping @Sendable (Data?, String?) -> Void) {
         daemon.performVault("raise delay to \(hours)h", { try $0.raiseDelay(to: TimeInterval(hours) * 3600) }, reply: reply)
-    }
-
-    func vaultCreateAdminSecret(reply: @escaping @Sendable (Data?, String?) -> Void) {
-        let caller = self.caller
-        daemon.performVaultSecret("create admin password", { try $0.createAdminSecret(caller: caller) }, reply: reply)
-    }
-
-    func vaultReadAdminSecret(reply: @escaping @Sendable (Data?, String?) -> Void) {
-        let caller = self.caller
-        daemon.performVaultSecret("read admin password (root)", { try $0.adminSecret(caller: caller) }, reply: reply)
-    }
-
-    func vaultCheckAdminSecret(_ secret: String, reply: @escaping @Sendable (Data?, String?) -> Void) {
-        let caller = self.caller
-        daemon.performVault("check admin password", { service in
-            guard try service.adminSecretMatches(secret, caller: caller) else {
-                throw VaultError.adminMismatch
-            }
-        }, reply: reply)
     }
 }
 

@@ -3,13 +3,11 @@ import SwiftUI
 
 /// Which vault sheet is open. Lives in `ManagerNavigation` so demo mode can open one.
 enum VaultSheet: Identifiable, Equatable {
-    case lockMac
     case screenTime(VaultEntryID)
     case reveal(VaultEntryID)
 
     var id: String {
         switch self {
-        case .lockMac: return "lock"
         case let .screenTime(entry): return "setup-\(entry.rawValue)"
         case let .reveal(entry): return "reveal-\(entry.rawValue)"
         }
@@ -59,9 +57,9 @@ struct VaultView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         SectionLabel("Locked away")
                         VStack(spacing: 0) {
-                            ForEach(Array(VaultEntryID.allCases.enumerated()), id: \.element) { index, id in
+                            ForEach(Array((model.vault?.listedEntries ?? []).enumerated()), id: \.element) { index, id in
                                 if index > 0 { Hairline() }
-                                VaultRow(entry: model.vaultEntry(id), hint: hint(for: id)) {
+                                VaultRow(entry: model.vaultEntry(id)) {
                                     act(on: id)
                                 }
                             }
@@ -89,8 +87,6 @@ struct VaultView: View {
         }
         .sheet(item: $navigation.vaultSheet) { sheet in
             switch sheet {
-            case .lockMac:
-                LockMacSheet(model: model) { navigation.vaultSheet = nil }
             case let .screenTime(id):
                 ScreenTimeSetupSheet(model: model, id: id) { navigation.vaultSheet = nil }
             case let .reveal(id):
@@ -99,18 +95,11 @@ struct VaultView: View {
         }
     }
 
-    private func hint(for id: VaultEntryID) -> String? {
-        if id == .macAdmin, model.vaultEntry(.macAdmin).phase == .notSetUp,
-           model.vaultEntry(.macScreenTime).phase != .sealed {
-            return "Do Mac Screen Time first."
-        }
-        return nil
-    }
-
     private func act(on id: VaultEntryID) {
         switch model.vaultEntry(id).phase {
         case .notSetUp, .unsealed:
-            navigation.vaultSheet = id == .macAdmin ? .lockMac : .screenTime(id)
+            // A saved Mac admin password can only be requested, never set up.
+            if id == .macAdmin { model.vaultRequest(id) } else { navigation.vaultSheet = .screenTime(id) }
         case .sealed:
             model.vaultRequest(id)
         case .waiting:
@@ -134,7 +123,6 @@ struct VaultView: View {
 
 private struct VaultRow: View {
     let entry: VaultEntryStatus
-    let hint: String?
     let action: () -> Void
 
     var body: some View {
@@ -151,9 +139,6 @@ private struct VaultRow: View {
                         .font(Typo.label)
                         .foregroundStyle(entry.phase == .visible ? Theme.accent : Theme.muted)
                         .monospacedDigit()
-                    if let hint {
-                        Text(hint).font(Typo.label).foregroundStyle(Theme.muted)
-                    }
                 }
                 Spacer(minLength: 12)
                 if entry.phase == .visible {
@@ -171,7 +156,7 @@ private struct VaultRow: View {
     private func stateText(now: Date) -> String {
         switch entry.phase {
         case .notSetUp: return "Not set up"
-        case .unsealed: return entry.id == .macAdmin ? "Not finished" : "Set up — digit guide"
+        case .unsealed: return entry.id == .macAdmin ? "Saved" : "Set up — digit guide"
         case .sealed: return "Sealed"
         case .waiting:
             guard let opens = entry.opensAt else { return "Waiting" }
@@ -184,8 +169,8 @@ private struct VaultRow: View {
 
     private var actionTitle: String {
         switch entry.phase {
-        case .notSetUp: return entry.id == .macAdmin ? "Lock" : "Set up"
-        case .unsealed: return entry.id == .macAdmin ? "Finish" : "Continue"
+        case .notSetUp: return "Set up"
+        case .unsealed: return entry.id == .macAdmin ? "Request" : "Continue"
         case .sealed: return "Request"
         case .waiting: return "Cancel"
         case .visible: return "Show"
@@ -231,48 +216,6 @@ private struct Steps: View {
                     Text(line).bodyStyle()
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-        }
-    }
-}
-
-// MARK: - Lock your Mac account
-
-private struct LockMacSheet: View {
-    @ObservedObject var model: SiteBlockerModel
-    let onClose: () -> Void
-
-    var body: some View {
-        let unfinished = model.vaultEntry(.macAdmin).phase == .unsealed
-        let command = SiteBlockerModel.lockdownCommand + (unfinished ? " --resume" : "")
-        SheetFrame(onClose: onClose) {
-            Text("Lock your Mac account")
-                .font(Typo.title)
-                .foregroundStyle(Theme.ink)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("A hidden admin gets a random password.").bodyStyle()
-                Text("You become a Standard user.").bodyStyle()
-                Text("Admin again? Request it here, wait 24 hours.").bodyStyle()
-            }
-            if model.vaultEntry(.macScreenTime).phase != .sealed {
-                Text("Do Mac Screen Time first. It's easier while you're admin.")
-                    .bodyStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Paste this in Terminal:").labelStyle()
-                CommandBox(command: command)
-                if unfinished {
-                    Text("Stopped halfway last time, so this finishes it.").labelStyle()
-                } else {
-                    Text("Want a test first? Add --dry-run.").labelStyle()
-                }
-            }
-            HStack(spacing: 12) {
-                Button("Open Terminal") { model.openTerminal() }
-                    .buttonStyle(SecondaryButtonStyle(fullWidth: true, height: Metrics.bigButtonHeight))
-                Button("Copy command") { model.copyLockdownCommand(resume: unfinished) }
-                    .buttonStyle(PrimaryButtonStyle(fullWidth: true, height: Metrics.bigButtonHeight))
             }
         }
     }
