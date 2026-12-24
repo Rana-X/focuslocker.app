@@ -3,9 +3,10 @@ import Security
 
 // MARK: - Entries
 
-/// The three secrets the vault keeps from the user.
+/// The secrets the vault keeps from the user.
 public enum VaultEntryID: String, Codable, CaseIterable, Sendable {
-    /// Password of the hidden `lockadmin` account. Only root ever sees it at creation.
+    /// Mac admin password saved by an older version. Nothing creates one any more. A saved one is
+    /// never changed or deleted, and can still be requested and shown after the wait.
     case macAdmin
     /// 4-digit Screen Time passcode on this Mac.
     case macScreenTime
@@ -14,12 +15,6 @@ public enum VaultEntryID: String, Codable, CaseIterable, Sendable {
 
     /// 4-digit Screen Time codes. The app may show these once, digit by digit, before sealing.
     public var isScreenTimeCode: Bool { self != .macAdmin }
-}
-
-/// Who is asking. The daemon decides from the XPC connection (effective uid 0 = root).
-public enum VaultCaller: Sendable, Equatable {
-    case user
-    case root
 }
 
 public struct VaultEntry: Codable, Equatable, Sendable {
@@ -68,7 +63,7 @@ public struct VaultEntryStatus: Codable, Equatable, Sendable {
     public enum Phase: String, Codable, Sendable {
         /// No secret yet.
         case notSetUp
-        /// Created, not sealed yet (Screen Time digit guide, or lockdown in progress).
+        /// Created, not sealed yet (Screen Time digit guide).
         case unsealed
         /// Sealed. Request to see it.
         case sealed
@@ -105,13 +100,18 @@ public struct VaultStatus: Codable, Equatable, Sendable {
     public func entry(_ id: VaultEntryID) -> VaultEntryStatus {
         entries.first { $0.id == id } ?? VaultEntryStatus(id: id, phase: .notSetUp)
     }
+
+    /// Entries the app lists. The Mac admin password only shows if one is already saved.
+    public var listedEntries: [VaultEntryID] {
+        VaultEntryID.allCases.filter { $0 != .macAdmin || entry($0).phase != .notSetUp }
+    }
 }
 
-/// A secret handed out over XPC (setup reveal, timed reveal, or root-only admin calls).
+/// A secret handed out over XPC (setup reveal or timed reveal).
 public struct VaultSecret: Codable, Equatable, Sendable {
     public var id: VaultEntryID
     public var secret: String
-    /// Timed reveal: when it hides again. Nil for setup / root calls.
+    /// Timed reveal: when it hides again. Nil for setup.
     public var visibleUntil: Date?
 
     public init(id: VaultEntryID, secret: String, visibleUntil: Date? = nil) {
@@ -128,10 +128,8 @@ public enum VaultError: Error, Equatable, LocalizedError {
     case notSealed
     case notRequested
     case tooEarly(remaining: TimeInterval)
-    case rootOnly
     case notAScreenTimeCode
     case delayCannotDecrease
-    case adminMismatch
     case randomFailed
     case saveFailed(String)
 
@@ -143,10 +141,8 @@ public enum VaultError: Error, Equatable, LocalizedError {
         case .notSealed: return "Not sealed yet."
         case .notRequested: return "Tap Request first, then wait."
         case let .tooEarly(remaining): return "Not yet. Opens in \(VaultError.format(remaining))."
-        case .rootOnly: return "Only the lock command can do that."
-        case .notAScreenTimeCode: return "Only Screen Time codes can be shown during setup."
+        case .notAScreenTimeCode: return "Only Screen Time codes can be set up."
         case .delayCannotDecrease: return "The wait can only get longer."
-        case .adminMismatch: return "The saved admin password does not match."
         case .randomFailed: return "Could not make a random secret. Try again."
         case let .saveFailed(message): return "Could not save the vault: \(message)"
         }
@@ -178,8 +174,6 @@ public struct SystemSecretRandom: SecretRandomSource {
 }
 
 public enum SecretGenerator {
-    /// Upper case + digits without look-alikes (no I, L, O, 0, 1). Easy to read and type.
-    public static let passwordAlphabet = Array("ABCDEFGHJKMNPQRSTUVWXYZ23456789")
     public static let digits = Array("0123456789")
 
     /// Uniform pick from `alphabet` (rejection sampling, no modulo bias).
@@ -200,10 +194,6 @@ public enum SecretGenerator {
         return String(result)
     }
 
-    public static func password(random: SecretRandomSource) throws -> String {
-        try make(length: TimeVault.adminPasswordLength, alphabet: passwordAlphabet, random: random)
-    }
-
     public static func code(random: SecretRandomSource) throws -> String {
         try make(length: TimeVault.codeLength, alphabet: digits, random: random)
     }
@@ -215,11 +205,10 @@ public enum SecretGenerator {
 ///
 /// - Request → wait `delay` (default 24h, can only go up) → visible 10 min → hidden again.
 /// - Screen Time codes: while unsealed, viewable for setup (digit guide). "Seal" ends that forever.
-/// - Mac admin password: only root can create or read it (lockdown script); never shown at setup.
+/// - Mac admin password: read-only leftover from older versions. Only the timed reveal shows it.
 public struct TimeVault: Sendable {
     public static let defaultDelay: TimeInterval = 24 * 60 * 60
     public static let revealWindow: TimeInterval = 10 * 60
-    public static let adminPasswordLength = 24
     public static let codeLength = 4
 
     public private(set) var state: VaultState
@@ -258,7 +247,7 @@ public struct TimeVault: Sendable {
 
     public func entryStatus(_ id: VaultEntryID) -> VaultEntryStatus {
         guard let entry = state[id] else { return VaultEntryStatus(id: id, phase: .notSetUp) }
-        guard entry.isSealed else { return VaultEntryStatus(id: id, phase: .unsealed) }
+        guard isLocked(id, entry) else { return VaultEntryStatus(id: id, phase: .unsealed) }
         let now = clock.now
         switch policy.phase(for: entry.revealRequest, clock: clock) {
         case let .waiting(remaining):
@@ -275,32 +264,6 @@ public struct TimeVault: Sendable {
     public func status() -> VaultStatus {
         VaultStatus(entries: VaultEntryID.allCases.map(entryStatus), delay: state.delay,
                     revealWindow: Self.revealWindow)
-    }
-
-    // MARK: Mac admin password (root only)
-
-    /// New random password for `lockadmin`. Replaces an unsealed one (a failed earlier run).
-    public mutating func createAdminSecret(caller: VaultCaller) throws -> String {
-        guard caller == .root else { throw VaultError.rootOnly }
-        if state[.macAdmin]?.isSealed == true { throw VaultError.alreadySealed }
-        let secret = try SecretGenerator.password(random: random)
-        state[.macAdmin] = VaultEntry(secret: secret, createdAt: clock.now)
-        return secret
-    }
-
-    /// The stored admin password, sealed or not. Root only (root can read the file anyway).
-    /// Used by `lockdown.sh --resume` to re-verify the account before demoting.
-    public func adminSecret(caller: VaultCaller) throws -> String {
-        guard caller == .root else { throw VaultError.rootOnly }
-        guard let entry = state[.macAdmin] else { throw VaultError.notSetUp }
-        return entry.secret
-    }
-
-    /// Constant-time compare with the stored admin password.
-    public func adminSecretMatches(_ candidate: String, caller: VaultCaller) throws -> Bool {
-        guard caller == .root else { throw VaultError.rootOnly }
-        guard let stored = state[.macAdmin]?.secret else { return false }
-        return Self.constantTimeEqual(stored, candidate)
     }
 
     // MARK: Screen Time codes
@@ -322,9 +285,9 @@ public struct TimeVault: Sendable {
 
     // MARK: Sealing
 
-    /// Seal forever. The Mac admin password is sealed only by root (after the account works).
-    public mutating func seal(_ id: VaultEntryID, caller: VaultCaller) throws {
-        if id == .macAdmin && caller != .root { throw VaultError.rootOnly }
+    /// Seal a Screen Time code forever.
+    public mutating func seal(_ id: VaultEntryID) throws {
+        guard id.isScreenTimeCode else { throw VaultError.notAScreenTimeCode }
         guard var entry = state[id] else { throw VaultError.notSetUp }
         guard !entry.isSealed else { return }
         entry.sealedAt = clock.now
@@ -337,7 +300,7 @@ public struct TimeVault: Sendable {
     public mutating func requestReveal(_ id: VaultEntryID) throws {
         refresh()
         guard var entry = state[id] else { throw VaultError.notSetUp }
-        guard entry.isSealed else { throw VaultError.notSealed }
+        guard isLocked(id, entry) else { throw VaultError.notSealed }
         guard entry.revealRequest == nil else { return }
         entry.revealRequest = UnlockRequest(clock: clock)
         state[id] = entry
@@ -353,7 +316,7 @@ public struct TimeVault: Sendable {
     /// The secret, only inside the 10-minute window after the wait.
     public func reveal(_ id: VaultEntryID) throws -> VaultSecret {
         guard let entry = state[id] else { throw VaultError.notSetUp }
-        guard entry.isSealed else { throw VaultError.notSealed }
+        guard isLocked(id, entry) else { throw VaultError.notSealed }
         switch policy.phase(for: entry.revealRequest, clock: clock) {
         case .none, .expired:
             throw VaultError.notRequested
@@ -374,16 +337,10 @@ public struct TimeVault: Sendable {
 
     // MARK: Helpers
 
-    static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
-        let x = Array(a.utf8)
-        let y = Array(b.utf8)
-        var diff = UInt8(x.count == y.count ? 0 : 1)
-        for index in 0..<max(x.count, y.count) {
-            let left = index < x.count ? x[index] : 0
-            let right = index < y.count ? y[index] : 0
-            diff |= left ^ right
-        }
-        return diff == 0
+    /// Only the timed reveal shows it. A saved Mac admin password always counts, even if an older
+    /// version never sealed it (nothing else could get it out).
+    private func isLocked(_ id: VaultEntryID, _ entry: VaultEntry) -> Bool {
+        entry.isSealed || id == .macAdmin
     }
 }
 
@@ -453,24 +410,6 @@ public final class VaultService: @unchecked Sendable {
         if copy.refresh() { try? commit(copy) }
     }
 
-    public func createAdminSecret(caller: VaultCaller) throws -> VaultSecret {
-        var copy = vault
-        let secret = try copy.createAdminSecret(caller: caller)
-        try commit(copy)
-        return VaultSecret(id: .macAdmin, secret: secret)
-    }
-
-    public func adminSecret(caller: VaultCaller) throws -> VaultSecret {
-        VaultSecret(id: .macAdmin, secret: try vault.adminSecret(caller: caller))
-    }
-
-    /// Checks against what is on disk, not just memory, so the script knows it was saved.
-    public func adminSecretMatches(_ candidate: String, caller: VaultCaller) throws -> Bool {
-        let onDisk = TimeVault(state: store.load(), clock: clock, random: random)
-        return try onDisk.adminSecretMatches(candidate, caller: caller)
-            && vault.adminSecretMatches(candidate, caller: caller)
-    }
-
     public func createCode(_ id: VaultEntryID) throws {
         try mutate { try $0.createCode(id) }
     }
@@ -479,8 +418,8 @@ public final class VaultService: @unchecked Sendable {
         try vault.setupSecret(id)
     }
 
-    public func seal(_ id: VaultEntryID, caller: VaultCaller) throws {
-        try mutate { try $0.seal(id, caller: caller) }
+    public func seal(_ id: VaultEntryID) throws {
+        try mutate { try $0.seal(id) }
     }
 
     public func requestReveal(_ id: VaultEntryID) throws {

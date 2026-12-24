@@ -12,7 +12,7 @@
 | **Add a site** | Free, instant |
 | **Remove / pause / uninstall** | **Tap 1000 times** (2-min window, 1 action). **Only way.** No timer (removed in daemon 3.2.0). |
 | **App locking** | Still works (Apps tab) |
-| **Time Vault** | Daemon holds your Mac admin + Screen Time codes. **Request → wait 24h → see 10 min.** No friend needed. |
+| **Time Vault** | Daemon holds your Screen Time codes. **Request → wait 24h → see 10 min.** No friend needed. |
 
 ## Install (you run this, needs your Mac password)
 
@@ -48,10 +48,8 @@ Otherwise it refuses: "Open Focus Locker and tap 1000 times first." The script i
 |---|---|---|
 | 1 | Build | `cd ~/ninja/focuslocker.app && xcodegen generate && xcodebuild -project FocusLocker.xcodeproj -scheme FocusLocker -configuration Debug -destination 'platform=macOS' -derivedDataPath .build/xcode build` |
 | 2 | Upgrade daemon to 3.1.0+ (keeps list, vault) | `sudo ./scripts/install.sh` |
-| 3 | Mac Screen Time code (while still admin) | App → **Vault** → Mac Screen Time → **Set up** → digit guide → **Done, seal it** |
+| 3 | Mac Screen Time code | App → **Vault** → Mac Screen Time → **Set up** → digit guide → **Done, seal it** |
 | 4 | iPhone Screen Time code | App → Vault → iPhone → Set up → digit guide → seal |
-| 5 | Test the lock, changes nothing | `sudo ./scripts/lockdown.sh --dry-run` |
-| 6 | Lock your Mac account | `sudo ./scripts/lockdown.sh` |
 
 **Rules (all in the root daemon, `TimeVault.swift`):**
 
@@ -62,35 +60,20 @@ Otherwise it refuses: "Open Focus Locker and tap 1000 times first." The script i
 | Cancel | Any time, free |
 | Clock tricks | Boot-continuous time (`DelayTimer.swift`) |
 | Screen Time codes | 4 random digits. While **unsealed**: digit guide, one digit at a time, twice (enter + confirm). **"Done, seal it"** = sealed forever. "Make a new code" while unsealed. |
-| Mac admin password | 24 chars, `A–Z 2–9` minus look-alikes (no I L O 0 1), from `SecRandomCopyBytes`. **Never shown at creation.** Only root (lockdown.sh) gets it, over XPC (caller uid 0). Only root seals it. |
 | Storage | `/Library/Application Support/FocusLocker/vault.json`, root:wheel **0600**. Saved before a secret is handed out. Corrupt file → moved aside (`vault.corrupt-*.json`), never deleted. |
-| Uninstall | **Keeps `vault.json`** (may hold the only copy of the lockadmin password). |
+| Uninstall | **Keeps `vault.json`** (may hold the only copy of a saved Mac admin password). |
 
-**`scripts/lockdown.sh` order** (any failure = stop, you stay admin):
-1. root, daemon running ≥ 3.1.0, `$SUDO_USER` set and not root.
-2. you are admin; no `lockadmin` yet (or `--resume`).
-3. `enforcer --vault-create-admin-secret` → password in a shell variable only.
-4. `sysadminctl -addUser lockadmin -fullName "Focus Locker Admin" -password … -admin`; `dscl . create /Users/lockadmin IsHidden 1`.
-5. verify **3 ways**: `dscl . -authonly`, `dseditgroup checkmember`, vault on disk matches (password via **stdin**). Fail → delete lockadmin.
-6. `enforcer --vault-seal macAdmin`.
-7. **Last**: `dseditgroup -o edit -d <you> -t user admin`, verify you're Standard.
+**Mac account locking was removed.** Nothing creates, seals or changes a Mac admin password.
 
-- **argv exposure**: `sysadminctl` and `dscl -authonly` only take the password as an argument → visible to `ps` for milliseconds. You're the only user and still admin then. Never printed, logged, or written to disk.
-- **Secure token**: skipped (needs your password typed in). Not needed: your account keeps its token and unlocks FileVault.
-- `--resume`: lockadmin exists from a half-finished run → re-verifies with the saved password, seals, demotes. Never deletes an account it didn't create.
-- Tests: `./scripts/tests/test_lockdown.sh` (stub commands, temp dir, refuses root) — **114 checks** (incl. daemon 3.2.0): order, rollback, dry-run makes no changing call, password never in output.
-
-**Getting admin back:** Vault → Mac admin password → **Request** → 24h → **Show** (10 min). Then System Settings → Users & Groups → you → "Allow this user to administer this computer" (sign in as lockadmin), or `su lockadmin` then `sudo dseditgroup -o edit -a <you> -t user admin`.
-**Reinstall after lockdown:** `su lockadmin` then `sudo ~/ninja/focuslocker.app/scripts/install.sh`.
-**Emergency:** macOS Recovery → reset password with Apple Account or FileVault recovery key. Your own account still logs in.
+**Already locked by an older version?** The saved password is still in the vault:
+- Vault → **Mac admin password** (row shows only if one is saved) → **Request** → 24h → **Show** (10 min).
+- Then System Settings → Users & Groups → you → "Allow this user to administer this computer" (sign in as `lockadmin`), or `su lockadmin` then `sudo dseditgroup -o edit -a <you> -t user admin`.
+- **Emergency:** macOS Recovery → reset password with Apple Account or FileVault recovery key.
 
 **Honest gaps:**
 - iPhone Screen Time code can be reset with your Apple Account password.
 - Mac Screen Time may accept your login password instead of the code to change it (Apple docs unclear).
-- macOS asks admins turning on a Screen Time passcode to convert/keep admin → pick **"Allow this user to administer this computer"**; lockdown.sh demotes you after.
-- While you're still admin, root can read `vault.json`. The lock is only real after step 6.
-
-CLI (root, for the script): `--daemon-version`, `--vault-phase <entry>`, `--vault-create-admin-secret`, `--vault-read-admin-secret`, `--vault-check-admin-secret` (stdin), `--vault-seal <entry>`.
+- Root can read `vault.json`, so an admin account can get any code.
 
 ## Architecture
 
@@ -156,7 +139,7 @@ State: /Library/Application Support/FocusLocker/state.json  (root:wheel 600)
 
 ## Known bypasses left (ranked)
 
-1. **Admin account** — `sudo launchctl bootout` + edit hosts, or toggle the item off in Login Items. **Fix: `sudo ./scripts/lockdown.sh` (Time Vault holds the admin password).**
+1. **Admin account** — `sudo launchctl bootout` + edit hosts, or toggle the item off in Login Items.
 2. **Auto-clicker** — a mouse-macro tool can do the 1000 taps (~4+ min at the 250 ms floor). Friction, not a lock.
 3. **Safari + googlevideo wildcard / embedded players** — hosts has no wildcards. **Fix: Screen Time web filter.**
 4. **iCloud Private Relay / VPN / proxy / Tor** — proxies resolve names remotely, skipping hosts. Chrome-family still blocked by `URLBlocklist`. Safari isn't. **Fix: Screen Time; turn off Private Relay; a friend-held admin stops new VPN installs.**
@@ -172,8 +155,6 @@ State: /Library/Application Support/FocusLocker/state.json  (root:wheel 600)
 2. **Content & Privacy** → on → **Store, Web, Siri & Game Center Content** → **Web Content** → **Limit Adult Websites**.
 3. Under **Restricted** add: `youtube.com`, `www.youtube.com`, `m.youtube.com`, `youtu.be`, `youtube-nocookie.com`, `googlevideo.com`.
 4. Screen Time → **Lock Screen Time Settings** → type the code from **Vault → Mac Screen Time** (digit guide).
-
-**Make your daily account non-admin** (closes bypass #1): `sudo ./scripts/lockdown.sh` — see Time Vault above.
 
 ## UI (design: `~/ninja/brand/DESIGN.md`)
 
@@ -215,4 +196,4 @@ Screenshots: `~/ninja/brand/screens/mac-*.png` (vault: `mac-vault*.png`; `mac-ab
 
 `xcodebuild test -project FocusLocker.xcodeproj -scheme FocusLocker -destination 'platform=macOS' -derivedDataPath .build/xcode`
 
-**86 tests** (+ 114 lockdown.sh stub checks: `./scripts/tests/test_lockdown.sh`). Vault: 24h gate, 10-min window, cancel, per-entry, clock change, delay only up, sealed vs unsealed, root-only admin, setup reveal refused for admin, save-before-reveal, corrupt file kept, 0600 file. Also covers: hosts block (idempotent, keeps other lines, repairs damage), domain normalization (scheme/path/port/www, junk rejected), tap challenge (counting, 250 ms floor, 10 s reset, wrong/old nonce, window at 1000, 2-min expiry, one action), delay timer (clock-change proof, used by the vault), pause, uninstall gate (taps only; waiting a day does nothing), old-state migration (passcode hash, old 24h timer ignored even when "open"), old daemon status decodes, policy merge/teardown. **All in temp folders — never real `/etc/hosts` or `/Library`.**
+**80 tests.** Vault: 24h gate, 10-min window, cancel, per-entry, clock change, delay only up, sealed vs unsealed, saved admin password never changed or deleted and still revealable, row hidden when none, save-before-reveal, corrupt file kept, 0600 file. Also covers: hosts block (idempotent, keeps other lines, repairs damage), domain normalization (scheme/path/port/www, junk rejected), tap challenge (counting, 250 ms floor, 10 s reset, wrong/old nonce, window at 1000, 2-min expiry, one action), delay timer (clock-change proof, used by the vault), pause, uninstall gate (taps only; waiting a day does nothing), old-state migration (passcode hash, old 24h timer ignored even when "open"), old daemon status decodes, policy merge/teardown. **All in temp folders — never real `/etc/hosts` or `/Library`.**

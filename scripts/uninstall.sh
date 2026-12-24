@@ -44,7 +44,7 @@ if [[ -x "$BIN_DEST" ]]; then
 fi
 
 rm -f "$PLIST_DEST" "$BIN_DEST"
-# Keep the Time Vault (vault.json): it may hold the only copy of the lockadmin password.
+# Keep the Time Vault (vault.json): it may hold the only copy of a saved Mac admin password.
 # Everything else in the state folder goes.
 if [[ -d "$STATE_DIR" ]]; then
   find "$STATE_DIR" -mindepth 1 -maxdepth 1 ! -name 'vault*.json' -exec rm -rf {} +

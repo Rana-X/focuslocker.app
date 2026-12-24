@@ -33,20 +33,20 @@ final class TimeVaultTests: XCTestCase {
     private func sealedCodeVault(_ clock: FakeClock) throws -> TimeVault {
         var vault = makeVault(clock: clock)
         try vault.createCode(.macScreenTime)
-        try vault.seal(.macScreenTime, caller: .user)
+        try vault.seal(.macScreenTime)
         return vault
     }
 
-    // MARK: Generation
+    private let savedPassword = "K7MPQ2XR9TBW4HNC6VJD8FZA"
 
-    func testAdminPasswordIs24UnambiguousChars() throws {
-        var vault = makeVault()
-        let password = try vault.createAdminSecret(caller: .root)
-        XCTAssertEqual(password.count, 24)
-        let allowed = Set(SecretGenerator.passwordAlphabet)
-        XCTAssertTrue(password.allSatisfy(allowed.contains))
-        for ambiguous in "IL0O1ilo" { XCTAssertFalse(allowed.contains(ambiguous)) }
+    /// A vault as an older version left it: a Mac admin password already saved.
+    private func savedAdminVault(_ clock: FakeClock, sealed: Bool = true) -> TimeVault {
+        var state = VaultState()
+        state[.macAdmin] = VaultEntry(secret: savedPassword, createdAt: clock.now, sealedAt: sealed ? clock.now : nil)
+        return TimeVault(state: state, clock: clock)
     }
+
+    // MARK: Generation
 
     func testCodesAreFourDigits() throws {
         var vault = makeVault()
@@ -62,66 +62,51 @@ final class TimeVaultTests: XCTestCase {
         XCTAssertEqual(try SecretGenerator.make(length: 4, alphabet: SecretGenerator.digits, random: random), "7301")
     }
 
-    func testGeneratorUsesInjectedRandom() throws {
-        let random = ScriptedRandom([0])
-        var vault = makeVault(random: random)
-        XCTAssertEqual(try vault.createAdminSecret(caller: .root), String(repeating: "A", count: 24))
-        XCTAssertGreaterThan(random.calls, 0)
-    }
-
     func testRandomFailureCreatesNothing() {
         var vault = makeVault(random: FailingRandom())
-        XCTAssertThrowsError(try vault.createAdminSecret(caller: .root)) { XCTAssertEqual($0 as? VaultError, .randomFailed) }
+        XCTAssertThrowsError(try vault.createCode(.macScreenTime)) { XCTAssertEqual($0 as? VaultError, .randomFailed) }
+        XCTAssertNil(vault.state[.macScreenTime])
+    }
+
+    // MARK: Saved Mac admin password
+
+    func testAdminRowListedOnlyWhenSaved() {
+        XCTAssertEqual(makeVault().status().listedEntries, [.macScreenTime, .iphoneScreenTime])
+        XCTAssertEqual(savedAdminVault(FakeClock()).status().listedEntries, VaultEntryID.allCases)
+        XCTAssertEqual(savedAdminVault(FakeClock(), sealed: false).status().listedEntries, VaultEntryID.allCases)
+    }
+
+    func testAdminCannotBeCreatedSetUpOrSealed() {
+        var vault = makeVault()
+        XCTAssertThrowsError(try vault.createCode(.macAdmin))
+        XCTAssertThrowsError(try vault.seal(.macAdmin))
         XCTAssertNil(vault.state[.macAdmin])
     }
 
-    // MARK: Admin password
+    func testSavedAdminIsNeverChangedAndShowsAfterWait() throws {
+        // Unsealed = an older lock run stopped halfway. Must still come out.
+        for sealed in [true, false] {
+            let clock = FakeClock()
+            var vault = savedAdminVault(clock, sealed: sealed)
+            let saved = try XCTUnwrap(vault.state[.macAdmin])
 
-    func testAdminSecretIsRootOnly() {
-        var vault = makeVault()
-        XCTAssertThrowsError(try vault.createAdminSecret(caller: .user)) { XCTAssertEqual($0 as? VaultError, .rootOnly) }
-        XCTAssertThrowsError(try vault.adminSecret(caller: .user)) { XCTAssertEqual($0 as? VaultError, .rootOnly) }
-        XCTAssertThrowsError(try vault.adminSecretMatches("x", caller: .user))
-    }
+            XCTAssertThrowsError(try vault.createCode(.macAdmin))
+            XCTAssertThrowsError(try vault.seal(.macAdmin))
+            XCTAssertThrowsError(try vault.setupSecret(.macAdmin))
+            XCTAssertThrowsError(try vault.reveal(.macAdmin)) { XCTAssertEqual($0 as? VaultError, .notRequested) }
 
-    func testAdminSecretNeverShownForSetup() throws {
-        var vault = makeVault()
-        _ = try vault.createAdminSecret(caller: .root)
-        XCTAssertThrowsError(try vault.setupSecret(.macAdmin)) { XCTAssertEqual($0 as? VaultError, .notAScreenTimeCode) }
-        XCTAssertThrowsError(try vault.createCode(.macAdmin))
-    }
+            try vault.requestReveal(.macAdmin)
+            clock.advance(day - 1)
+            XCTAssertThrowsError(try vault.reveal(.macAdmin))
+            clock.advance(1)
+            XCTAssertEqual(try vault.reveal(.macAdmin).secret, savedPassword)
 
-    func testOnlyRootSealsAdmin() throws {
-        var vault = makeVault()
-        _ = try vault.createAdminSecret(caller: .root)
-        XCTAssertThrowsError(try vault.seal(.macAdmin, caller: .user)) { XCTAssertEqual($0 as? VaultError, .rootOnly) }
-        try vault.seal(.macAdmin, caller: .root)
-        XCTAssertEqual(vault.entryStatus(.macAdmin).phase, .sealed)
-    }
-
-    func testCreateAdminRefusedOnceSealedAndKeepsPassword() throws {
-        var vault = makeVault()
-        let first = try vault.createAdminSecret(caller: .root)
-        try vault.seal(.macAdmin, caller: .root)
-        XCTAssertThrowsError(try vault.createAdminSecret(caller: .root)) { XCTAssertEqual($0 as? VaultError, .alreadySealed) }
-        XCTAssertEqual(try vault.adminSecret(caller: .root), first)
-    }
-
-    func testUnsealedAdminCanBeRemade() throws {
-        var vault = makeVault()
-        let first = try vault.createAdminSecret(caller: .root)
-        let second = try vault.createAdminSecret(caller: .root)
-        XCTAssertNotEqual(first, second)
-        XCTAssertEqual(vault.entryStatus(.macAdmin).phase, .unsealed)
-    }
-
-    func testAdminMatchIsExact() throws {
-        var vault = makeVault()
-        let password = try vault.createAdminSecret(caller: .root)
-        XCTAssertTrue(try vault.adminSecretMatches(password, caller: .root))
-        XCTAssertFalse(try vault.adminSecretMatches(password + "X", caller: .root))
-        XCTAssertFalse(try vault.adminSecretMatches(String(password.dropLast()), caller: .root))
-        XCTAssertFalse(try vault.adminSecretMatches("", caller: .root))
+            clock.advance(window)
+            vault.refresh()
+            try vault.requestReveal(.macAdmin)
+            try vault.cancelReveal(.macAdmin)
+            XCTAssertEqual(vault.state[.macAdmin], saved)
+        }
     }
 
     // MARK: Screen Time setup
@@ -133,7 +118,7 @@ final class TimeVaultTests: XCTestCase {
         XCTAssertEqual(vault.entryStatus(.macScreenTime).phase, .unsealed)
         XCTAssertNoThrow(try vault.setupSecret(.macScreenTime))
 
-        try vault.seal(.macScreenTime, caller: .user)
+        try vault.seal(.macScreenTime)
         XCTAssertEqual(vault.entryStatus(.macScreenTime).phase, .sealed)
         XCTAssertThrowsError(try vault.setupSecret(.macScreenTime)) { XCTAssertEqual($0 as? VaultError, .alreadySealed) }
         XCTAssertThrowsError(try vault.createCode(.macScreenTime)) { XCTAssertEqual($0 as? VaultError, .alreadySealed) }
@@ -229,11 +214,11 @@ final class TimeVaultTests: XCTestCase {
     func testRequestsArePerEntry() throws {
         let clock = FakeClock()
         var vault = try sealedCodeVault(clock)
-        _ = try vault.createAdminSecret(caller: .root)
-        try vault.seal(.macAdmin, caller: .root)
-        try vault.requestReveal(.macAdmin)
+        try vault.createCode(.iphoneScreenTime)
+        try vault.seal(.iphoneScreenTime)
+        try vault.requestReveal(.iphoneScreenTime)
         clock.advance(day)
-        XCTAssertNoThrow(try vault.reveal(.macAdmin))
+        XCTAssertNoThrow(try vault.reveal(.iphoneScreenTime))
         XCTAssertThrowsError(try vault.reveal(.macScreenTime))
     }
 
@@ -244,16 +229,6 @@ final class TimeVaultTests: XCTestCase {
         clock.now = clock.now.addingTimeInterval(5 * day)
         clock.continuousSeconds += 30
         XCTAssertThrowsError(try vault.reveal(.macScreenTime))
-    }
-
-    func testSealedAdminRevealsAfterWait() throws {
-        let clock = FakeClock()
-        var vault = makeVault(clock: clock)
-        let password = try vault.createAdminSecret(caller: .root)
-        try vault.seal(.macAdmin, caller: .root)
-        try vault.requestReveal(.macAdmin)
-        clock.advance(day)
-        XCTAssertEqual(try vault.reveal(.macAdmin).secret, password)
     }
 
     // MARK: Delay
@@ -289,11 +264,10 @@ final class TimeVaultTests: XCTestCase {
     }
 
     func testStatusNeverContainsSecrets() throws {
-        var vault = makeVault()
-        let password = try vault.createAdminSecret(caller: .root)
+        var vault = savedAdminVault(FakeClock())
         try vault.createCode(.macScreenTime)
         let json = String(decoding: try JSONCoding.encoder.encode(vault.status()), as: UTF8.self)
-        XCTAssertFalse(json.contains(password))
+        XCTAssertFalse(json.contains(savedPassword))
         XCTAssertFalse(json.contains(try vault.setupSecret(.macScreenTime).secret))
     }
 }
@@ -307,41 +281,58 @@ final class VaultServiceTests: TempDirTestCase {
         XCTAssertEqual(EnforcementPaths.system.vaultURL.path, "/Library/Application Support/FocusLocker/vault.json")
     }
 
-    func testSavedRootOnlyAndSurvivesRestart() throws {
+    func testSavedOwnerOnlyAndSurvivesRestart() throws {
         let clock = FakeClock()
         let service = VaultService(store: VaultStore(url: vaultURL), clock: clock)
-        let created = try service.createAdminSecret(caller: .root)
-        try service.seal(.macAdmin, caller: .root)
-        try service.requestReveal(.macAdmin)
+        try service.createCode(.macScreenTime)
+        let code = try service.setupSecret(.macScreenTime).secret
+        try service.seal(.macScreenTime)
+        try service.requestReveal(.macScreenTime)
 
         let attributes = try FileManager.default.attributesOfItem(atPath: vaultURL.path)
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
 
         let restarted = VaultService(store: VaultStore(url: vaultURL), clock: clock)
-        XCTAssertEqual(restarted.status().entry(.macAdmin).phase, .waiting)
+        XCTAssertEqual(restarted.status().entry(.macScreenTime).phase, .waiting)
         clock.advance(24 * 3600)
-        XCTAssertEqual(try restarted.reveal(.macAdmin).secret, created.secret)
+        XCTAssertEqual(try restarted.reveal(.macScreenTime).secret, code)
     }
 
-    func testCheckMatchesWhatIsOnDisk() throws {
-        let service = VaultService(store: VaultStore(url: vaultURL), clock: FakeClock())
-        let created = try service.createAdminSecret(caller: .root)
-        XCTAssertTrue(try service.adminSecretMatches(created.secret, caller: .root))
-        XCTAssertFalse(try service.adminSecretMatches("WRONG", caller: .root))
+    func testSavedAdminOnDiskIsNeverOverwrittenOrDeleted() throws {
+        let clock = FakeClock()
+        let entry = VaultEntry(secret: "SAVEDPASSWORD", createdAt: clock.now, sealedAt: clock.now)
+        var state = VaultState()
+        state[.macAdmin] = entry
+        try VaultStore(url: vaultURL).save(state)
 
-        try FileManager.default.removeItem(at: vaultURL)
-        XCTAssertFalse(try service.adminSecretMatches(created.secret, caller: .root))
+        let service = VaultService(store: VaultStore(url: vaultURL), clock: clock)
+        XCTAssertThrowsError(try service.createCode(.macAdmin))
+        XCTAssertThrowsError(try service.seal(.macAdmin))
+        try service.createCode(.macScreenTime)
+        try service.seal(.macScreenTime)
+        try service.createCode(.iphoneScreenTime)
+        try service.raiseDelay(to: 25 * 3600)
+        try service.requestReveal(.macAdmin)
+        try service.cancelReveal(.macAdmin)
+        try service.requestReveal(.macAdmin)
+
+        let restarted = VaultService(store: VaultStore(url: vaultURL), clock: clock)
+        clock.advance(25 * 3600)
+        XCTAssertEqual(try restarted.reveal(.macAdmin).secret, "SAVEDPASSWORD")
+        clock.advance(10 * 60)
+        restarted.refresh()
+        XCTAssertEqual(VaultStore(url: vaultURL).load()[.macAdmin], entry)
     }
 
-    func testSaveFailureHandsOutNoSecret() throws {
+    func testSaveFailureCreatesNothing() throws {
         // A plain file where the folder should be: saving must fail.
         let blocker = root.appendingPathComponent("blocked")
         try Data().write(to: blocker)
         let service = VaultService(store: VaultStore(url: blocker.appendingPathComponent("vault.json")), clock: FakeClock())
-        XCTAssertThrowsError(try service.createAdminSecret(caller: .root)) {
+        XCTAssertThrowsError(try service.createCode(.macScreenTime)) {
             guard case .saveFailed = $0 as? VaultError else { return XCTFail("expected saveFailed") }
         }
-        XCTAssertEqual(service.status().entry(.macAdmin).phase, .notSetUp)
+        XCTAssertEqual(service.status().entry(.macScreenTime).phase, .notSetUp)
     }
 
     func testCorruptFileIsKeptAside() throws {
